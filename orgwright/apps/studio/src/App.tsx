@@ -191,6 +191,8 @@ export default function App() {
     recordedStepsCount, setRecordedStepsCount, liveStep, setLiveStep
   } = run;
   // Connected Orgs & Objects state
+  // What the last steps changed on screen (new tab, popup, browser dialog, error), from the run's page watcher
+  const [liveEvents, setLiveEvents] = useState<Array<{ stepIndex: number; kind: string; detail: string }>>([]);
   const [orgList, setOrgList] = useState<OrgInfo[]>([]);
   // Empty until /api/org/list answers, so nothing is loaded from an org the user did not pick
   const [selectedOrg, setSelectedOrg] = useState('');
@@ -583,6 +585,11 @@ export default function App() {
           } else if (payload.type === 'stream_step') {
             if (payload.step) setLiveStep(payload.step);
             if (payload.url) setLiveUrl(payload.url);
+            // A new run starts at step 1: drop events from the previous run
+            if (payload.stepIndex === 1) setLiveEvents([]);
+          } else if (payload.type === 'step_events' && Array.isArray(payload.events)) {
+            const incoming = payload.events.map((e: any) => ({ stepIndex: payload.stepIndex, kind: String(e.kind), detail: String(e.detail) }));
+            setLiveEvents((prev) => [...prev, ...incoming].slice(-4));
           } else if (payload.type === 'step_failed_paused') {
             // A step failed in a headed Studio run: the test is paused and waiting for a repair decision
             const next: RepairState = {
@@ -3052,6 +3059,28 @@ export default function App() {
                             </button>
                           )}
                         </div>
+                      </div>
+                    )}
+
+                    {/* What recent steps changed on screen: new tab, popup, browser dialog, error message */}
+                    {liveEvents.length > 0 && !isRecording && (
+                      <div className="px-4 py-1.5 border-b border-border bg-white text-xs space-y-0.5" aria-live="polite">
+                        {liveEvents.map((e, i) => {
+                          const isError = e.kind === 'error_toast' || e.kind === 'field_errors';
+                          const isTab = e.kind === 'new_tab' || e.kind === 'tab_closed';
+                          return (
+                            <div key={i} className="flex items-center gap-2">
+                              <span
+                                className={`px-1.5 rounded font-semibold ${
+                                  isError ? 'bg-danger-soft text-danger' : isTab ? 'bg-primary-soft text-primary' : 'bg-warning-soft text-amber-900'
+                                }`}
+                              >
+                                Step {e.stepIndex}
+                              </span>
+                              <span className={isError ? 'text-danger' : 'text-slate-700'}>{e.detail}</span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 

@@ -53,6 +53,8 @@ export interface StepBackendActivity {
   recommendation?: string;
   screenshotUrl?: string;
   auraActions: Array<{ name: string; status: number; durationMs?: number }>;
+  /** What the step changed on screen (popups, new tabs, browser dialogs, error messages) */
+  screenEvents?: string[];
   triggersFired: SalesforceTriggerEvent[];
   flowsExecuted: SalesforceFlowEvent[];
   validationsEvaluated: SalesforceValidationEvent[];

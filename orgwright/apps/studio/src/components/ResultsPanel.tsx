@@ -556,6 +556,16 @@ export function ResultsPanel(props: ResultsPanelProps) {
                                         <div>
                                           <span className="text-slate-400">Duration:</span> {st.durationMs}ms
                                         </div>
+                                        {st.screenEvents && st.screenEvents.length > 0 && (
+                                          <div>
+                                            <span className="text-slate-400">What changed on screen:</span>
+                                            <ul className="mt-0.5 ml-4 list-disc font-sans text-slate-800">
+                                              {st.screenEvents.map((e, i) => (
+                                                <li key={i} className={/error|errors:/i.test(e) ? 'text-danger font-semibold' : undefined}>{e}</li>
+                                              ))}
+                                            </ul>
+                                          </div>
+                                        )}
                                         {st.auraActions.length > 0 && (
                                           <div>
                                             <span className="text-slate-400">Lightning Server Calls:</span>{' '}

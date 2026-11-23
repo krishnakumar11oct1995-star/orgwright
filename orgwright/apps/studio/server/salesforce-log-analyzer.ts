@@ -1,4 +1,4 @@
-import { runSfSync, assertAlias, assertLogId } from './lib/validators';
+import { runSf, assertAlias, assertLogId } from './lib/validators';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -75,6 +75,8 @@ export interface StepBackendActivity {
   /** Screenshot taken when the step finished, served by /api/test-results/step-screenshot */
   screenshotUrl?: string;
   auraActions: Array<{ name: string; status: number; durationMs?: number }>;
+  /** What the step changed on screen (popups, new tabs, browser dialogs, error messages) */
+  screenEvents?: string[];
   triggersFired: SalesforceTriggerEvent[];
   flowsExecuted: SalesforceFlowEvent[];
   validationsEvaluated: SalesforceValidationEvent[];
@@ -103,11 +105,11 @@ export interface FullExecutionLogReport {
 /**
  * Fetches recent ApexLog records from Salesforce via CLI Tooling Query
  */
-export function fetchRecentSalesforceLogs(
+export async function fetchRecentSalesforceLogs(
   targetOrg = 'sandboxOrg',
   sinceIso?: string,
   limit = 5
-): ParsedApexLog[] {
+): Promise<ParsedApexLog[]> {
   try {
     assertAlias(targetOrg, 'targetOrg');
     limit = Math.max(1, Math.min(50, Math.floor(Number(limit)) || 5));
@@ -120,9 +122,8 @@ export function fetchRecentSalesforceLogs(
     query += ` ORDER BY StartTime DESC LIMIT ${limit}`;
 
     console.log(`[SalesforceLogAnalyzer] Querying ApexLog in ${targetOrg}: ${query}`);
-    const raw = runSfSync(['data', 'query', '-o', targetOrg, '-q', query, '--json'], {
-      timeout: 25000,
-      stdio: ['pipe', 'pipe', 'pipe']
+    const raw = await runSf(['data', 'query', '-o', targetOrg, '-q', query, '--json'], {
+      timeout: 25000
     });
 
     const parsed = JSON.parse(raw);
@@ -132,7 +133,7 @@ export function fetchRecentSalesforceLogs(
     for (const rec of records) {
       try {
         const logId = rec.Id;
-        const logContent = getApexLogBody(logId, targetOrg);
+        const logContent = await getApexLogBody(logId, targetOrg);
         const parsedLog = parseApexLogText(logId, rec, logContent);
         results.push(parsedLog);
       } catch (err) {
@@ -150,13 +151,12 @@ export function fetchRecentSalesforceLogs(
 /**
  * Fetches body of an ApexLog by ID
  */
-function getApexLogBody(logId: string, targetOrg: string): string {
+async function getApexLogBody(logId: string, targetOrg: string): Promise<string> {
   try {
     assertLogId(logId);
     assertAlias(targetOrg, 'targetOrg');
-    const raw = runSfSync(['apex', 'get', 'log', '-i', logId, '-o', targetOrg], {
-      timeout: 20000,
-      stdio: ['pipe', 'pipe', 'pipe']
+    const raw = await runSf(['apex', 'get', 'log', '-i', logId, '-o', targetOrg], {
+      timeout: 20000
     });
     return raw;
   } catch {
@@ -469,6 +469,7 @@ export function buildExecutionLogReport(
       screenshotUrl: tele?.screenshot
         ? `/api/test-results/step-screenshot?testId=${encodeURIComponent(testId)}&step=${idx + 1}&t=${Date.now()}`
         : undefined,
+      screenEvents: Array.isArray(tele?.events) && tele.events.length ? tele.events : undefined,
       auraActions: tele?.auraActions || (isSaveAction && allowSyntheticTrace && !isStepSkipped ? [{ name: 'RecordUiController/ACTION$saveRecord', status: 200, durationMs: 240 }] : []),
       triggersFired: stepTriggers,
       flowsExecuted: stepFlows,
@@ -508,7 +509,16 @@ export function buildExecutionLogReport(
  * Orgwright helper errors are already plain language and are passed through unchanged.
  */
 export function friendlyStepError(rawError: string | undefined, failureAnalysis?: any): string {
-  const raw = (rawError || failureAnalysis?.rawErrorMessage || '').replace(/\u001b\[[0-9;]*m/g, '').trim();
+  // The page watcher appends "What was on screen:" (open popup, error toast, new tab). Keep it after rewording.
+  const full = (rawError || failureAnalysis?.rawErrorMessage || '').replace(/\u001b\[[0-9;]*m/g, '').trim();
+  const [errorPart, screenPart] = full.split(/\n\s*What was on screen:\s*\n/);
+  const reason = friendlyReason(errorPart, failureAnalysis);
+  const onScreen = screenPart?.split(/\n\s*Call log:/i)[0].trim();
+  return onScreen ? `${reason}\nOn screen: ${onScreen.replace(/\n+/g, ' ')}` : reason;
+}
+
+function friendlyReason(rawError: string | undefined, failureAnalysis?: any): string {
+  const raw = (rawError || '').trim();
   const firstLine = raw.split('\n')[0].replace(/^Error:\s*/, '').trim();
 
   if (!raw) {

@@ -6,6 +6,7 @@
   "objectName": "Lead",
   "steps": "1. Open Leads tab\n2. Open record \"Recent\"\n3. Click on Convert button in Lightning header\n4. Select \"Create New Account\"\n5. Select \"Create New Opportunity\" and enter \"Apex Cloud - Enterprise License\" in Opportunity Name\n6. Select \"Closed - Converted\" from Converted Status\n7. Click on Convert button in modal\n8. Verify success modal \"Your lead has been converted\"\n9. Click on Go to Opportunity button\n10. Verify Opportunity details page is opened",
   "specCode": "",
-  "lastStatus": "idle",
-  "updatedAt": "2026-11-07T18:12:26.743Z"
+  "lastStatus": "failed",
+  "updatedAt": "2026-11-07T18:12:26.743Z",
+  "lastRunAt": "2026-11-12T05:16:30.287Z"
 }

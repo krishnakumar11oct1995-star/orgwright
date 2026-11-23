@@ -4,11 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host localhost --port 5173",
+    "dev": "vite --port 5173",
     "build": "vite build",
     "preview": "vite preview",
     "server": "tsx watch server/index.ts",
-    "start": "concurrently \"vite --host localhost --port 5173\" \"tsx watch server/index.ts\""
+    "start": "concurrently \"vite --port 5173\" \"tsx watch server/index.ts\"",
+    "start:lan": "concurrently \"vite --host 0.0.0.0 --port 5173\" \"tsx watch server/index.ts --lan\""
   },
   "dependencies": {
     "@orgwright/codegen": "workspace:*",

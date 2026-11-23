@@ -3,6 +3,7 @@ import WebSocket from 'ws';
 import * as fs from 'fs';
 import * as path from 'path';
 import { LightningHelpers } from './lightning-helpers';
+import { PageWatcher } from './page-watcher';
 
 export interface StepTelemetryItem {
   stepIndex: number;
@@ -15,6 +16,8 @@ export interface StepTelemetryItem {
   error?: string;
   /** File name (inside test-results/<testId>-steps/) of the screenshot taken when the step finished */
   screenshot?: string;
+  /** What the step changed on screen: popups, new tabs, browser dialogs, errors */
+  events?: string[];
 }
 
 export interface DetachOptions {
@@ -42,6 +45,14 @@ export class StreamHelper {
   private static stepTelemetry: StepTelemetryItem[] = [];
   private static currentStepStartTime = 0;
   private static currentStepAuraActions: Array<{ name: string; status: number; durationMs?: number }> = [];
+  private static currentStepEvents: string[] = [];
+  private static watcher: PageWatcher | null = null;
+
+  /** The page steps should act on: follows new tabs/windows opened by the test. */
+  static currentPage(fallback: Page): Page {
+    const p = this.watcher?.active;
+    return p && !p.isClosed() ? p : fallback;
+  }
 
   /**
    * Attaches CDP screencast and network telemetry listeners to the active Playwright page
@@ -58,6 +69,14 @@ export class StreamHelper {
     this.currentStep = '';
     this.currentStepStartTime = Date.now();
     this.currentStepAuraActions = [];
+    this.currentStepEvents = [];
+
+    // Follow new tabs/windows, answer browser dialogs, and switch the live view to whichever tab is active
+    this.watcher = new PageWatcher(page.context(), page, async (next) => {
+      this.activePage = next;
+      await LightningHelpers.dismissInAppPrompts(next).catch(() => {});
+      await this.startScreencast(next);
+    });
 
     // Salesforce in-app prompts would otherwise block clicks at random
     await LightningHelpers.dismissInAppPrompts(page);
@@ -179,6 +198,22 @@ export class StreamHelper {
       });
 
       // 2. Attach CDP session to capture screencast frames
+      await this.startScreencast(page);
+      console.log(`[StreamHelper] Live browser screencast & telemetry attached for ${testId}`);
+    } catch (err) {
+      console.log(`[StreamHelper] CDP screencast setup notice: ${(err as Error).message}`);
+    }
+  }
+
+  /** Streams the given tab to the Studio, stopping the stream of the previous tab first. */
+  private static async startScreencast(page: Page): Promise<void> {
+    if (this.cdpSession) {
+      await this.cdpSession.send('Page.stopScreencast').catch(() => {});
+      await this.cdpSession.detach().catch(() => {});
+      this.cdpSession = null;
+    }
+    if (page.isClosed()) return;
+    try {
       const client = await page.context().newCDPSession(page);
       this.cdpSession = client;
 
@@ -208,10 +243,8 @@ export class StreamHelper {
         maxHeight: 720,
         everyNthFrame: 1
       });
-
-      console.log(`[StreamHelper] Live browser screencast & telemetry attached for ${testId}`);
     } catch (err) {
-      console.log(`[StreamHelper] CDP screencast setup notice: ${(err as Error).message}`);
+      console.log(`[StreamHelper] Screencast notice: ${(err as Error).message}`);
     }
   }
 
@@ -235,13 +268,15 @@ export class StreamHelper {
         status: 'passed',
         url: page.url(),
         auraActions: [...this.currentStepAuraActions],
-        screenshot
+        screenshot,
+        events: this.currentStepEvents.length ? [...this.currentStepEvents] : undefined
       });
     }
 
     this.currentStep = stepText;
     this.currentStepStartTime = now;
     this.currentStepAuraActions = [];
+    this.currentStepEvents = [];
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(
@@ -299,14 +334,49 @@ export class StreamHelper {
    * a failing step pauses the live browser instead of ending the test, so the tester can
    * click the right element (or edit the step) and continue.
    */
-  static async runStep(page: Page, stepText: string, body: () => Promise<void>): Promise<void> {
-    await this.setStep(page, stepText);
+  static async runStep(page: Page, stepText: string, body: (page: Page) => Promise<void>): Promise<void> {
+    // A previous step may have opened a new tab: run this step on whichever tab is active now
+    let active = this.currentPage(page);
+    await this.setStep(active, stepText);
+    // setStep can pause, and the tester may open or close tabs while paused
+    active = this.currentPage(page);
+    const before = this.watcher ? await this.watcher.snapshot(active) : null;
     try {
-      await body();
+      await body(active);
     } catch (err: any) {
-      const repaired = await this.offerRepair(page, stepText, err);
+      const hint = await this.recordStepEvents(page, before, true);
+      if (hint && err instanceof Error) {
+        err.message = `${err.message.split(/\n\s*Call log:/i)[0]}\n\nWhat was on screen:\n${hint}`;
+      }
+      const repaired = await this.offerRepair(this.currentPage(page), stepText, err);
       if (!repaired) throw err;
+      return;
     }
+    await this.recordStepEvents(page, before, false);
+  }
+
+  /**
+   * Records what the step changed (popups, tabs, dialogs, errors) and streams it to the Studio.
+   * On failure, returns a plain-language explanation of the screen.
+   */
+  private static async recordStepEvents(fallback: Page, before: Awaited<ReturnType<PageWatcher['snapshot']>> | null, failed: boolean): Promise<string> {
+    if (!this.watcher) return '';
+    const now = this.currentPage(fallback);
+    // Give a freshly opened popup or tab a moment to appear before reading the screen
+    await this.waitAfterRepair(now);
+    const tabEvents = this.watcher.takeEvents();
+    const after = await this.watcher.snapshot(now);
+    // When the tab changed, comparing two different pages would report noise; only report tab events
+    const screenEvents = before && before.url && after.url && tabEvents.every((e) => e.kind === 'dialog') ? PageWatcher.diff(before, after) : [];
+    const events = [...tabEvents, ...screenEvents];
+    if (events.length) {
+      this.currentStepEvents.push(...events.map((e) => e.detail));
+      for (const e of events) console.log(`[Watcher] ${e.detail}`);
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: 'step_events', testId: this.currentTestId, stepIndex: this.currentStepIndex, events }));
+      }
+    }
+    return failed ? PageWatcher.explainFailure(after, tabEvents) : '';
   }
 
   private static async offerRepair(page: Page, stepText: string, err: any): Promise<boolean> {
@@ -709,10 +779,13 @@ export class StreamHelper {
         error: options.error ? this.cleanError(options.error) : undefined,
         url,
         auraActions: [...this.currentStepAuraActions],
-        screenshot
+        screenshot,
+        events: this.currentStepEvents.length ? [...this.currentStepEvents] : undefined
       });
     }
     this.currentStep = '';
+    this.currentStepEvents = [];
+    this.watcher = null;
 
     // Save telemetry to disk for studio server to consume
     try {

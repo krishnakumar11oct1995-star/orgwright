@@ -6,6 +6,7 @@
   "objectName": "Opportunity",
   "steps": "1. Open Opportunities tab\n2. Open recent Opportunity record\n3. Click on Edit button\n4. Select \"Closed Won\" from Stage picklist\n5. Clear Amount field to empty\n6. Click on Save button\n7. Verify error banner \"Amount is required to close an Opportunity as Won\"\n8. Enter \"150000\" in Amount field\n9. Click on Save button\n10. Verify toast \"Opportunity was saved\" and Stage is \"Closed Won\"",
   "specCode": "",
-  "lastStatus": "idle",
-  "updatedAt": "2026-11-07T18:12:26.744Z"
+  "lastStatus": "failed",
+  "updatedAt": "2026-11-07T18:12:26.744Z",
+  "lastRunAt": "2026-11-12T05:16:30.298Z"
 }

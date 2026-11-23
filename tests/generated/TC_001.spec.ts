@@ -20,124 +20,108 @@ test.describe('Sales Cloud - CRM-101', () => {
   });
 
   /**
-   * CRM-101: Create New Account with Industry and Billing Address
+   * CRM-101: Create an Account with Industry and Billing Street
    */
-  test('CRM-101: Create New Account with Industry and Billing Address', async ({ page }) => {
+  test('CRM-101: Create an Account with Industry and Billing Street', async ({ page }) => {
     // Step 1: 1. Log in to Salesforce
-    {
-      await StreamHelper.setStep(page, "1. Log in to Salesforce");
+    await StreamHelper.runStep(page, "1. Log in to Salesforce", async (page) => {
       await page.goto('/lightning/page/home', { waitUntil: 'domcontentloaded' });
       await expect(page).toHaveURL(/lightning|one\.app/);
       await LightningHelpers.waitForLightningReady(page);
-    }
+    });
 
-    // Step 2: click on app launcher
-    {
-      await StreamHelper.setStep(page, "click on app launcher");
-      await LightningHelpers.clickButton(page, /app launcher/i);
-    }
+    // Step 2: 2. Open Account list
+    await StreamHelper.runStep(page, "2. Open Account list", async (page) => {
+      await basePage.navigateToObjectList("Account", 'Recent');
+      await expect(page).toHaveURL(/Account/);
+    });
 
-    // Step 3: Type account in search bar
-    {
-      await StreamHelper.setStep(page, "Type account in search bar");
-      const input = page.getByRole('textbox', { name: /search bar/i })
-        .or(page.getByRole('spinbutton', { name: /search bar/i }))
-        .or(page.getByLabel(/search bar/i))
-        .or(page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /search bar/i }).locator('textarea, input'))
-        .first();
-      await input.waitFor({ state: 'visible', timeout: 15000 });
+    // Step 3: 3. Select "Encounters" tab in the app
+    await StreamHelper.runStep(page, "3. Select \"Encounters\" tab in the app", async (page) => {
+      await LightningHelpers.selectNavTab(page, "Encounters", "Encounter__c");
+    });
+
+    // Step 4: 4. Click on AARON SCHEIDERMAN-Artrese Coleman-03/16/2026 record
+    await StreamHelper.runStep(page, "4. Click on AARON SCHEIDERMAN-Artrese Coleman-03/16/2026 record", async (page) => {
+      const recordLink = page.getByRole('link', { name: /AARON SCHEIDERMAN-Artrese Coleman-03\/16\/2026/i })
+        .or(page.locator('tbody tr th a, tbody tr td a[data-refid="recordId"], tbody tr a').filter({ hasText: /AARON SCHEIDERMAN-Artrese Coleman-03\/16\/2026/i }))
+        .or(page.locator('tbody tr th a, tbody tr a').first());
+      await recordLink.waitFor({ state: 'visible', timeout: 20000 });
+      await recordLink.click();
+      await LightningHelpers.waitForLightningReady(page);
+    });
+
+    // Step 5: 5. Click on Details tab
+    await StreamHelper.runStep(page, "5. Click on Details tab", async (page) => {
+      const tabLocator = page.getByRole('tab', { name: /Details/i }).first();
+      await tabLocator.click({ timeout: 15000 });
+      await LightningHelpers.waitForLightningReady(page);
+    });
+
+    // Step 6: 6. Scroll down
+    await StreamHelper.runStep(page, "6. Scroll down", async (page) => {
+      await LightningHelpers.scrollPage(page, 500);
+    });
+
+    // Step 7: 7. Scroll up
+    await StreamHelper.runStep(page, "7. Scroll up", async (page) => {
+      await LightningHelpers.scrollPage(page, -500);
+    });
+
+    // Step 8: 8. Click "New" in "Notes" related list
+    await StreamHelper.runStep(page, "8. Click \"New\" in \"Notes\" related list", async (page) => {
+      await LightningHelpers.relatedListAction(page, "Notes", "New");
+    });
+
+    // Step 9: 9. Enter "New Note" in "Title"
+    await StreamHelper.runStep(page, "9. Enter \"New Note\" in \"Title\"", async (page) => {
+      const exactInput = page.getByRole('textbox', { name: /Title/i })
+        .or(page.getByRole('spinbutton', { name: /Title/i }))
+        .or(page.getByLabel(/^\W*(?:Title)\W*$/i))
+        .filter({ visible: true });
+      const nearbyInput = page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /Title/i }).locator('textarea, input').filter({ visible: true });
+      await exactInput.or(nearbyInput).first().waitFor({ state: 'visible', timeout: 15000 });
+      const input = (await exactInput.count()) > 0 ? exactInput.first() : nearbyInput.first();
+      const fieldValue = "New Note";
       await input.click();
-      await input.fill("account");
+      await input.fill(fieldValue);
       await input.press('Tab');
       await LightningHelpers.waitForLightningReady(page);
-    }
+      if ((await input.inputValue().catch(() => '')) !== fieldValue) {
+        await input.fill(fieldValue);
+        await input.press('Tab');
+        await LightningHelpers.waitForLightningReady(page);
+      }
+      await expect(input).toHaveValue(fieldValue);
+    });
 
-    // Step 4: 2. Click on Account
-    {
-      await StreamHelper.setStep(page, "2. Click on Account");
-      await LightningHelpers.clickButton(page, /Account/i);
-    }
-
-    // Step 5: 3. Click on New button
-    {
-      await StreamHelper.setStep(page, "3. Click on New button");
-      await LightningHelpers.clickButton(page, /New/i);
-    }
-
-    // Step 6: 4. Enter "Acme Corporation" in Account Name
-    {
-      await StreamHelper.setStep(page, "4. Enter \"Acme Corporation\" in Account Name");
-      const input = page.getByRole('textbox', { name: /Account Name/i })
-        .or(page.getByRole('spinbutton', { name: /Account Name/i }))
-        .or(page.getByLabel(/Account Name/i))
-        .or(page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /Account Name/i }).locator('textarea, input'))
-        .first();
-      await input.waitFor({ state: 'visible', timeout: 15000 });
+    // Step 10: 10. Enter "Testing Automation" in "Body"
+    await StreamHelper.runStep(page, "10. Enter \"Testing Automation\" in \"Body\"", async (page) => {
+      const exactInput = page.getByRole('textbox', { name: /Body/i })
+        .or(page.getByRole('spinbutton', { name: /Body/i }))
+        .or(page.getByLabel(/^\W*(?:Body)\W*$/i))
+        .filter({ visible: true });
+      const nearbyInput = page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /Body/i }).locator('textarea, input').filter({ visible: true });
+      await exactInput.or(nearbyInput).first().waitFor({ state: 'visible', timeout: 15000 });
+      const input = (await exactInput.count()) > 0 ? exactInput.first() : nearbyInput.first();
+      const fieldValue = "Testing Automation";
       await input.click();
-      await input.fill("Acme Corporation");
+      await input.fill(fieldValue);
       await input.press('Tab');
       await LightningHelpers.waitForLightningReady(page);
-    }
+      if ((await input.inputValue().catch(() => '')) !== fieldValue) {
+        await input.fill(fieldValue);
+        await input.press('Tab');
+        await LightningHelpers.waitForLightningReady(page);
+      }
+      await expect(input).toHaveValue(fieldValue);
+    });
 
-    // Step 7: 5. Select "Technology" from Industry picklist
-    {
-      await StreamHelper.setStep(page, "5. Select \"Technology\" from Industry picklist");
-      await LightningHelpers.selectCombobox(page, "Industry", "Technology");
-    }
-
-    // Step 8: 6. Enter "100 Market St, San Francisco" in Billing Address
-    {
-      await StreamHelper.setStep(page, "6. Enter \"100 Market St, San Francisco\" in Billing Address");
-      const input = page.getByRole('textbox', { name: /Billing Address/i })
-        .or(page.getByRole('spinbutton', { name: /Billing Address/i }))
-        .or(page.getByLabel(/Billing Address/i))
-        .or(page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /Billing Address/i }).locator('textarea, input'))
-        .first();
-      await input.waitFor({ state: 'visible', timeout: 15000 });
-      await input.click();
-      await input.fill("100 Market St, San Francisco");
-      await input.press('Tab');
-      await LightningHelpers.waitForLightningReady(page);
-    }
-
-    // Step 9: 7. Click on Save button
-    {
-      await StreamHelper.setStep(page, "7. Click on Save button");
+    // Step 11: 11. Click on Save button
+    await StreamHelper.runStep(page, "11. Click on Save button", async (page) => {
       await LightningHelpers.clickButton(page, /Save/i);
-    }
+    });
 
-    // Step 10: 8. Verify toast "Account was created"
-    {
-      await StreamHelper.setStep(page, "8. Verify toast \"Account was created\"");
-      await LightningHelpers.verifyToastMessage(page, "Account was created");
-    }
-
-    // Step 11: 9. Verify field "Account Name" equals "Acme Corporation"
-    {
-      await StreamHelper.setStep(page, "9. Verify field \"Account Name\" equals \"Acme Corporation\"");
-      const fieldValue = await encounterPage.getFieldValue("Account Name");
-      expect(fieldValue).toContain("Acme Corporation");
-    }
-
-    // Step 12: 10. Click on "Revenue Ops Console"
-    {
-      await StreamHelper.setStep(page, "10. Click on \"Revenue Ops Console\"");
-      await LightningHelpers.clickButton(page, /Revenue Ops Console/i);
-    }
-
-    // Step 13: 11. Click on "Revenue Ops Console"
-    {
-      await StreamHelper.setStep(page, "11. Click on \"Revenue Ops Console\"");
-      await LightningHelpers.clickButton(page, /Revenue Ops Console/i);
-    }
-
-    // Step 14: 12. Click on "Revenue Ops Console"
-    {
-      await StreamHelper.setStep(page, "12. Click on \"Revenue Ops Console\"");
-      await LightningHelpers.clickButton(page, /Revenue Ops Console/i);
-    }
-
-    // Hold view for tester to visually confirm final state
-    await page.waitForTimeout(3000);
+    await StreamHelper.holdForReview(page);
   });
 });

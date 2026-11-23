@@ -4,118 +4,118 @@ import { EncounterNotesPage } from '../../pages/EncounterNotesPage';
 import { LightningHelpers } from '../../utils/lightning-helpers';
 import { StreamHelper } from '../../utils/stream-helper';
 
-test.describe('Alliance Orthopedics - RCM Sync - AMS-2272', () => {
+test.describe('Sales Cloud - CRM-102', () => {
   let basePage: BasePage;
   let encounterPage: EncounterNotesPage;
 
   test.beforeEach(async ({ page }) => {
     basePage = new BasePage(page);
     encounterPage = new EncounterNotesPage(page);
-    await StreamHelper.attach(page, 'AMS-2272');
+    await StreamHelper.attach(page, 'TC_002');
   });
 
-  test.afterEach(async () => {
-    await StreamHelper.detach();
+  test.afterEach(async ({ page }, testInfo) => {
+    const failed = testInfo.status !== testInfo.expectedStatus;
+    await StreamHelper.detach(failed ? { page, error: testInfo.error?.message } : { page });
   });
 
   /**
-   * AMS-2272: Verify Note Creation with Follow Up Task and Sync
+   * CRM-102: Create and Qualify Lead for Enterprise Sales
    */
-  test('AMS-2272: Verify Note Creation with Follow Up Task and Sync', async ({ page }) => {
-    // Step 1: 1. Log in to Salesforce as standard user
-    {
-      await StreamHelper.setStep(page, "1. Log in to Salesforce as standard user");
-      await page.goto('/lightning/page/home', { waitUntil: 'domcontentloaded' });
-      await expect(page).toHaveURL(/lightning|one\.app/);
-      await LightningHelpers.waitForLightningReady(page);
-    }
+  test('CRM-102: Create and Qualify Lead for Enterprise Sales', async ({ page }) => {
+    // Step 1: 1. Open Leads tab
+    await StreamHelper.runStep(page, "1. Open Leads tab", async (page) => {
+      await basePage.navigateToObjectList("Lead", 'Recent');
+      await expect(page).toHaveURL(/Lead/);
+    });
 
-    // Step 2: 2. Navigate to Encounter record recent
-    {
-      await StreamHelper.setStep(page, "2. Navigate to Encounter record recent");
-      await encounterPage.openEncounter("Recent");
-    }
+    // Step 2: 2. Click on New button
+    await StreamHelper.runStep(page, "2. Click on New button", async (page) => {
+      await LightningHelpers.clickButton(page, /New/i);
+    });
 
-    // Step 3: 3. Click on Create RUL button
-    {
-      await StreamHelper.setStep(page, "3. Click on Create RUL button");
-      await LightningHelpers.clickButton(page, /Create RUL/i);
-    }
-
-    // Step 4: 4.Wait for fields to auto populate
-    {
-      await StreamHelper.setStep(page, "4.Wait for fields to auto populate");
-      await LightningHelpers.waitForLightningReady(page);
-      await page.waitForTimeout(2000);
-    }
-
-    // Step 5: 5.Click on Issue Type dropdown
-    {
-      await StreamHelper.setStep(page, "5.Click on Issue Type dropdown");
-      const dropdown = page.getByRole('combobox', { name: /Issue Type/i })
-        .or(page.getByLabel(/Issue Type/i))
-        .or(page.locator('lightning-combobox, records-record-layout-item, .slds-form-element').filter({ hasText: /Issue Type/i }).locator('button, select, input, [role="combobox"]'))
-        .first();
-      await dropdown.waitFor({ state: 'visible', timeout: 15000 });
-      await dropdown.click();
-      await LightningHelpers.waitForLightningReady(page);
-    }
-
-    // Step 6: 6.Choose Insurance as option
-    {
-      await StreamHelper.setStep(page, "6.Choose Insurance as option");
-      const selectEl = page.locator('select:visible').filter({ has: page.locator('option', { hasText: "Insurance" }) }).first();
-      if (await selectEl.isVisible().catch(() => false)) {
-        await selectEl.selectOption({ label: "Insurance" });
-      } else {
-        const option = page.locator('lightning-base-combobox-item:has-text("Insurance"), [role="option"]:has-text("Insurance"), span[title="Insurance"]').first();
-        await option.waitFor({ state: 'visible', timeout: 15000 });
-        await option.click();
-      }
-      await LightningHelpers.waitForLightningReady(page);
-    }
-
-    // Step 7: 7.click on Billed Charges field
-    {
-      await StreamHelper.setStep(page, "7.click on Billed Charges field");
-      const input = page.getByRole('textbox', { name: /Billed Charges/i })
-        .or(page.getByRole('spinbutton', { name: /Billed Charges/i }))
-        .or(page.getByLabel(/Billed Charges/i))
-        .or(page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /Billed Charges/i }).locator('textarea, input'))
-        .first();
-      await input.waitFor({ state: 'visible', timeout: 15000 });
+    // Step 3: 3. Enter "Sarah" in First Name
+    await StreamHelper.runStep(page, "3. Enter \"Sarah\" in First Name", async (page) => {
+      const exactInput = page.getByRole('textbox', { name: /First Name/i })
+        .or(page.getByRole('spinbutton', { name: /First Name/i }))
+        .or(page.getByLabel(/^\W*(?:First Name)\W*$/i))
+        .filter({ visible: true });
+      const nearbyInput = page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /First Name/i }).locator('textarea, input').filter({ visible: true });
+      await exactInput.or(nearbyInput).first().waitFor({ state: 'visible', timeout: 15000 });
+      const input = (await exactInput.count()) > 0 ? exactInput.first() : nearbyInput.first();
+      const fieldValue = "Sarah";
       await input.click();
-      await LightningHelpers.waitForLightningReady(page);
-    }
-
-    // Step 8: 8.Type 23 as value
-    {
-      await StreamHelper.setStep(page, "8.Type 23 as value");
-      const input = page.getByRole('textbox', { name: /23/i })
-        .or(page.getByRole('spinbutton', { name: /23/i }))
-        .or(page.getByLabel(/23/i))
-        .or(page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /23/i }).locator('textarea, input'))
-        .first();
-      await input.waitFor({ state: 'visible', timeout: 15000 });
-      await input.click();
-      await input.fill("value");
+      await input.fill(fieldValue);
       await input.press('Tab');
       await LightningHelpers.waitForLightningReady(page);
-    }
+      if ((await input.inputValue().catch(() => '')) !== fieldValue) {
+        await input.fill(fieldValue);
+        await input.press('Tab');
+        await LightningHelpers.waitForLightningReady(page);
+      }
+      await expect(input).toHaveValue(fieldValue);
+    });
 
-    // Step 9: 9.click on save
-    {
-      await StreamHelper.setStep(page, "9.click on save");
-      await LightningHelpers.clickButton(page, /save/i);
-    }
+    // Step 4: 4. Enter "Connor" in Last Name
+    await StreamHelper.runStep(page, "4. Enter \"Connor\" in Last Name", async (page) => {
+      const exactInput = page.getByRole('textbox', { name: /Last Name/i })
+        .or(page.getByRole('spinbutton', { name: /Last Name/i }))
+        .or(page.getByLabel(/^\W*(?:Last Name)\W*$/i))
+        .filter({ visible: true });
+      const nearbyInput = page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /Last Name/i }).locator('textarea, input').filter({ visible: true });
+      await exactInput.or(nearbyInput).first().waitFor({ state: 'visible', timeout: 15000 });
+      const input = (await exactInput.count()) > 0 ? exactInput.first() : nearbyInput.first();
+      const fieldValue = "Connor";
+      await input.click();
+      await input.fill(fieldValue);
+      await input.press('Tab');
+      await LightningHelpers.waitForLightningReady(page);
+      if ((await input.inputValue().catch(() => '')) !== fieldValue) {
+        await input.fill(fieldValue);
+        await input.press('Tab');
+        await LightningHelpers.waitForLightningReady(page);
+      }
+      await expect(input).toHaveValue(fieldValue);
+    });
 
-    // Step 10: 10.new RUL record should be opened
-    {
-      await StreamHelper.setStep(page, "10.new RUL record should be opened");
-      throw new Error("Orgwright does not understand this step: \"10.new RUL record should be opened\". Regenerate this spec in Studio or edit the code.");
-    }
+    // Step 5: 5. Enter "Cyberdyne Systems" in Company
+    await StreamHelper.runStep(page, "5. Enter \"Cyberdyne Systems\" in Company", async (page) => {
+      const exactInput = page.getByRole('textbox', { name: /Company/i })
+        .or(page.getByRole('spinbutton', { name: /Company/i }))
+        .or(page.getByLabel(/^\W*(?:Company)\W*$/i))
+        .filter({ visible: true });
+      const nearbyInput = page.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /Company/i }).locator('textarea, input').filter({ visible: true });
+      await exactInput.or(nearbyInput).first().waitFor({ state: 'visible', timeout: 15000 });
+      const input = (await exactInput.count()) > 0 ? exactInput.first() : nearbyInput.first();
+      const fieldValue = "Cyberdyne Systems";
+      await input.click();
+      await input.fill(fieldValue);
+      await input.press('Tab');
+      await LightningHelpers.waitForLightningReady(page);
+      if ((await input.inputValue().catch(() => '')) !== fieldValue) {
+        await input.fill(fieldValue);
+        await input.press('Tab');
+        await LightningHelpers.waitForLightningReady(page);
+      }
+      await expect(input).toHaveValue(fieldValue);
+    });
 
-    // Hold view for tester to visually confirm final state
-    await page.waitForTimeout(3000);
+    // Step 6: 6. Select "Working - Contacted" from Lead Status
+    await StreamHelper.runStep(page, "6. Select \"Working - Contacted\" from Lead Status", async (page) => {
+      await LightningHelpers.selectCombobox(page, "Lead Status", "Working - Contacted");
+    });
+
+    // Step 7: 7. Click on Save button
+    await StreamHelper.runStep(page, "7. Click on Save button", async (page) => {
+      await LightningHelpers.clickButton(page, /Save/i);
+    });
+
+    // Step 8: 8. Verify field "Lead Status" equals "Working - Contacted"
+    await StreamHelper.runStep(page, "8. Verify field \"Lead Status\" equals \"Working - Contacted\"", async (page) => {
+      const fieldValue = await encounterPage.getFieldValue("Lead Status");
+      expect(fieldValue).toContain("Working - Contacted");
+    });
+
+    await StreamHelper.holdForReview(page);
   });
 });

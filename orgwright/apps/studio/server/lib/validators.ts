@@ -1,5 +1,5 @@
 import path from 'path';
-import { execFileSync, execSync, spawn, type ChildProcess, type ExecFileSyncOptions, type SpawnOptions } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 
 /**
  * Shared input validation and safe Salesforce CLI invocation for the Studio server.
@@ -93,14 +93,134 @@ function windowsSfCommandLine(args: string[]): string {
   return ['sf.cmd', ...args.map(quoteForCmd)].join(' ');
 }
 
-/** Synchronously run `sf <args>`. Never interpolates unchecked input into a shell command. */
-export function runSfSync(args: string[], options: ExecFileSyncOptions = {}): string {
-  const { shell: _ignored, ...rest } = options;
-  const opts = { encoding: 'utf-8' as const, windowsHide: true, ...rest };
-  if (!isWindows) {
-    return execFileSync('sf', args, { ...opts, shell: false }) as unknown as string;
+export interface RunSfOptions {
+  timeout?: number;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  maxBuffer?: number;
+}
+
+/** Kill a child and (on Windows) its whole process tree, so sf's node child doesn't linger. */
+function killTree(child: ChildProcess): void {
+  if (!child.pid) return;
+  if (isWindows) {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
+    } catch {
+      /* ignore */
+    }
+  } else {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      /* ignore */
+    }
   }
-  return execSync(windowsSfCommandLine(args), opts) as unknown as string;
+}
+
+const inFlight = new Map<string, Promise<string>>();
+
+/**
+ * Asynchronously run `sf <args>` without blocking the event loop. Resolves with stdout.
+ * On non-zero exit / timeout rejects with an Error carrying `stdout`, `stderr`, `status`,
+ * `killed` (same shape callers used with execSync). Identical concurrent calls (same args,
+ * no custom env/cwd) share one child process.
+ */
+export function runSf(args: string[], options: RunSfOptions = {}): Promise<string> {
+  const dedupable = !options.env && !options.cwd;
+  const key = dedupable ? JSON.stringify(args) : '';
+  if (dedupable) {
+    const pending = inFlight.get(key);
+    if (pending) return pending;
+  }
+  const p = runSfOnce(args, options);
+  if (dedupable) {
+    inFlight.set(key, p);
+    const clear = () => {
+      if (inFlight.get(key) === p) inFlight.delete(key);
+    };
+    p.then(clear, clear);
+  }
+  return p;
+}
+
+function runSfOnce(args: string[], options: RunSfOptions): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const maxBuffer = options.maxBuffer ?? 20 * 1024 * 1024;
+    let child: ChildProcess;
+    try {
+      const spawnOpts: SpawnOptions = {
+        windowsHide: true,
+        env: options.env,
+        cwd: options.cwd,
+        stdio: ['ignore', 'pipe', 'pipe']
+      };
+      child = isWindows
+        ? spawn(windowsSfCommandLine(args), { ...spawnOpts, shell: true })
+        : spawn('sf', args, { ...spawnOpts, shell: false });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+
+    const out: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let size = 0;
+    let killed = false;
+    let reason = '';
+    let settled = false;
+
+    const onData = (bucket: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > maxBuffer) {
+        if (!killed) {
+          killed = true;
+          reason = 'maxBuffer exceeded';
+          killTree(child);
+        }
+        return;
+      }
+      bucket.push(chunk);
+    };
+    child.stdout?.on('data', onData(out));
+    child.stderr?.on('data', onData(errChunks));
+
+    const timer = options.timeout
+      ? setTimeout(() => {
+          killed = true;
+          reason = `timed out after ${options.timeout}ms`;
+          killTree(child);
+        }, options.timeout)
+      : null;
+
+    const finish = (code: number | null, signal: NodeJS.Signals | null, spawnErr?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      const stdout = Buffer.concat(out).toString('utf-8');
+      const stderr = Buffer.concat(errChunks).toString('utf-8');
+      if (!spawnErr && !killed && code === 0) {
+        resolve(stdout);
+        return;
+      }
+      const cmd = `sf ${args[0] ?? ''} ${args[1] ?? ''}`.trim();
+      const msg = spawnErr
+        ? `${cmd} failed: ${spawnErr.message}`
+        : killed
+          ? `${cmd} ${reason}`
+          : `Command failed (exit ${code}): ${cmd}${stderr ? `\n${stderr}` : ''}`;
+      const err: any = new Error(msg);
+      err.stdout = stdout;
+      err.stderr = stderr;
+      err.status = code;
+      err.signal = signal;
+      err.killed = killed;
+      if (killed && reason.startsWith('timed out')) err.code = 'ETIMEDOUT';
+      reject(err);
+    };
+    child.on('error', (e) => finish(null, null, e));
+    child.on('close', (code, signal) => finish(code, signal));
+  });
 }
 
 /** Spawn `sf <args>` (async, streaming) with the same rules. */

@@ -705,14 +705,34 @@ export class LightningHelpers {
     await modal.waitFor({ state: 'visible', timeout: 15000 });
     const input = modal.locator('input[placeholder*="Search" i], input[role="combobox"], input[type="text"]').first();
     await input.fill(userName);
-    const option = page.locator('lightning-base-combobox-item, [role="option"]').filter({ hasText: new RegExp(this.escapeRegex(userName), 'i') }).first();
+    const nameRe = new RegExp(this.escapeRegex(userName), 'i');
+    // Current Change Owner dialog: type the user in "Search Users...", pick the suggestion (a
+    // listbox option; this fills the owner in the form), then press Save in the dialog.
+    // Some versions show a "User Results" list instead, so accept a link/row there too.
+    const option = page.getByRole('option', { name: nameRe })
+      .or(page.locator('[role="option"], lightning-base-combobox-item').filter({ hasText: nameRe }))
+      .filter({ visible: true })
+      .first();
     try {
       await option.waitFor({ state: 'visible', timeout: 15000 });
     } catch {
       throw new Error(`No active user matching "${userName}" was found in the Change Owner search.`);
     }
     await option.click();
-    await this.clickInModal(page, /^(Submit|Change Owner|Save)$/i, 'change owner');
+    // Newer dialog: the search opens a "User Results" list. Select the person in that list first
+    // (their row link), then apply with the footer "Change Owner" button next to "Cancel".
+    const resultLink = page.getByRole('link', { name: nameRe }).filter({ visible: true }).first();
+    if (await resultLink.waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false)) {
+      await resultLink.click().catch(() => {});
+    }
+    const apply = page.getByRole('button', { name: /^(Change Owner|Save|Submit)$/i }).filter({ visible: true }).last();
+    if (await apply.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false)) {
+      await apply.click();
+    }
+    await page.getByText('Select New Owner', { exact: true }).waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {
+      throw new Error(`The change owner dialog did not close after choosing "${userName}".`);
+    });
+    await this.waitForLightningReady(page);
   }
 
   static async globalSearch(page: Page, term: string, openFirst = false): Promise<void> {

@@ -1,11 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import { createServer } from 'http';
+import { randomBytes, timingSafeEqual } from 'crypto';
+import { networkInterfaces } from 'os';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as path from 'path';
 import * as fs from 'fs';
 import { execFileSync } from 'child_process';
-import { isValidAlias, safeJoin, runSfSync } from './lib/validators';
+import { isValidAlias, safeJoin, runSf } from './lib/validators';
 
 // Orgwright Monorepo package imports
 import { resolveTestSteps } from '@orgwright/resolver';
@@ -79,21 +81,82 @@ try {
 
 const app = express();
 const port = 3001;
-// The Studio server runs tests and writes files, so it only listens on this machine by default.
-// Set ORGWRIGHT_HOST=0.0.0.0 to expose it on your network deliberately.
+// The API runs tests and uses your Salesforce CLI logins, so it only ever listens on this machine.
+// Other laptops reach the Studio through the Vite page server (npm run start:lan), which proxies to
+// this API and tells it which machine each request came from (see vite.config.ts).
 const host = process.env.ORGWRIGHT_HOST || '127.0.0.1';
 
-// Only the Studio's own page may call the API from a browser. Requests without an Origin header
-// (the test runner, curl, scripts on this machine) are allowed. This stops any website you happen
-// to have open from driving the server.
+// LAN sharing is opt-in: `npm run start:lan` (or ORGWRIGHT_LAN=1). Every request from another
+// machine must then carry the access token, given out as part of the Studio link.
+const lanMode = process.argv.includes('--lan') || process.env.ORGWRIGHT_LAN === '1';
+const lanToken = lanMode ? loadLanToken() : '';
+
+function loadLanToken(): string {
+  if (process.env.ORGWRIGHT_ACCESS_TOKEN) return process.env.ORGWRIGHT_ACCESS_TOKEN.trim();
+  // Keep the same token across restarts so links you already shared keep working
+  const file = path.join(ORGWRIGHT_DIR, 'lan-token');
+  try {
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    if (/^[a-f0-9]{32,}$/.test(saved)) return saved;
+  } catch {}
+  const fresh = randomBytes(24).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, fresh, { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+  return fresh;
+}
+
+const lanAddresses = (): string[] =>
+  Object.values(networkInterfaces())
+    .flat()
+    .filter((a): a is NonNullable<typeof a> => !!a && a.family === 'IPv4' && !a.internal)
+    .map((a) => a.address);
+
 const allowedOrigins = new Set(
-  ['http://localhost:5173', 'http://127.0.0.1:5173', ...(process.env.ORGWRIGHT_ALLOWED_ORIGINS || '').split(',')]
+  [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    // In LAN mode the Studio page is also served at this machine's own network addresses
+    ...(lanMode ? lanAddresses().map((ip) => `http://${ip}:5173`) : []),
+    ...(process.env.ORGWRIGHT_ALLOWED_ORIGINS || '').split(',')
+  ]
     .map((o) => o.trim())
     .filter(Boolean)
 );
-const isAllowedOrigin = (origin?: string) =>
-  !origin ||
-  allowedOrigins.has(origin);
+
+const isAllowedOrigin = (origin?: string) => !origin || allowedOrigins.has(origin);
+
+const isLoopback = (addr?: string) => !!addr && /^(127\.|::1$|::ffff:127\.)/.test(addr);
+
+/** Header the Vite proxy sets to the address of the machine that made the request */
+const CLIENT_HEADER = 'x-orgwright-client';
+
+function readCookie(header: string | undefined, name: string): string {
+  const match = (header || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : '';
+}
+
+function tokenMatches(given: string): boolean {
+  if (!lanToken || !given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(lanToken);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * A request is remote when its socket is not loopback, or when the Vite proxy reports that the
+ * browser behind it is on another machine. Remote requests are refused unless LAN mode is on
+ * and they carry the access token (header or the cookie the Studio page sets from its link).
+ */
+function isRemoteAllowed(req: import('http').IncomingMessage): boolean {
+  const viaProxy = req.headers[CLIENT_HEADER] as string | undefined;
+  const remote = !isLoopback(req.socket.remoteAddress) || (viaProxy !== undefined && !isLoopback(viaProxy));
+  if (!remote) return true;
+  if (!lanMode) return false;
+  const given = (req.headers['x-orgwright-token'] as string) || readCookie(req.headers.cookie, 'orgwright_token');
+  return tokenMatches(given);
+}
 
 // Browsers omit the Origin header on "simple" cross-site GETs (<img>, no-cors fetch), so a missing
 // Origin alone does not prove the caller is a local script. Modern browsers always send
@@ -108,6 +171,13 @@ const isAllowedRequest = (origin: string | undefined, fetchSite: string | undefi
 
 app.use(cors({ origin: (origin, cb) => cb(null, isAllowedOrigin(origin)) }));
 app.use((req, res, next) => {
+  if (!isRemoteAllowed(req)) {
+    return res.status(401).json({
+      error: lanMode
+        ? 'This Studio link is missing its access token. Ask the person running Orgwright Studio for the full LAN link.'
+        : 'Orgwright Studio only accepts requests from this computer. Start it with "npm run start:lan" to share it on your network.'
+    });
+  }
   const fetchSite = req.headers['sec-fetch-site'] as string | undefined;
   if (!isAllowedRequest(req.headers.origin, fetchSite)) {
     return res.status(403).json({
@@ -123,7 +193,7 @@ const wss = new WebSocketServer({
   server,
   path: '/ws',
   verifyClient: ({ origin, req }: { origin?: string; req: import('http').IncomingMessage }) =>
-    isAllowedRequest(origin, req.headers['sec-fetch-site'] as string | undefined)
+    isRemoteAllowed(req) && isAllowedRequest(origin, req.headers['sec-fetch-site'] as string | undefined)
 });
 
 const clients = new Set<WebSocket>();
@@ -178,11 +248,11 @@ if (!fs.existsSync(cacheDir)) {
 }
 
 // 2. Org List (All connected orgs from CLI)
-app.get('/api/org/list', (req, res) => {
+app.get('/api/org/list', async (req, res) => {
   try {
     // ORGWRIGHT_ORGS="alias1,alias2" limits the Studio to those CLI orgs (e.g. keep client orgs out of a demo)
     const allowed = (process.env.ORGWRIGHT_ORGS || '').split(',').map((s) => s.trim()).filter(Boolean);
-    const orgs = listConnectedOrgs().filter((o) => !allowed.length || allowed.includes(o.alias) || allowed.includes(o.username));
+    const orgs = (await listConnectedOrgs()).filter((o) => !allowed.length || allowed.includes(o.alias) || allowed.includes(o.username));
     const defaultAlias = process.env.ORGWRIGHT_DEFAULT_ORG || process.env.SF_ORG_ALIAS || 'sandboxOrg';
     res.json({ success: true, orgs, defaultAlias });
   } catch (err: any) {
@@ -191,34 +261,34 @@ app.get('/api/org/list', (req, res) => {
 });
 
 // 3. Org Status for a specific alias
-app.get('/api/org/status', (req, res) => {
+app.get('/api/org/status', async (req, res) => {
   const targetOrg = (req.query.alias as string) || 'sandboxOrg';
-  const status = getOrgStatus(targetOrg);
+  const status = await getOrgStatus(targetOrg);
   res.json(status);
 });
 
 // 3.1 Test Org Connection & Latency
-app.post('/api/org/test-connection', (req, res) => {
+app.post('/api/org/test-connection', async (req, res) => {
   const { alias } = req.body;
   if (!alias) return res.status(400).json({ error: 'alias is required' });
-  const result = testOrgConnection(alias);
+  const result = await testOrgConnection(alias);
   res.json(result);
 });
 
 // 3.2 Open Org in Browser / Retrieve Frontdoor URL
-app.post('/api/org/open', (req, res) => {
+app.post('/api/org/open', async (req, res) => {
   const { alias, path: sPath, urlOnly } = req.body;
   if (!alias) return res.status(400).json({ error: 'alias is required' });
-  const result = openOrg(alias, { path: sPath, urlOnly: urlOnly !== false });
+  const result = await openOrg(alias, { path: sPath, urlOnly: urlOnly !== false });
   res.json(result);
 });
 
 // 3.3 Log out / Revoke an Org
-app.post('/api/org/logout', (req, res) => {
+app.post('/api/org/logout', async (req, res) => {
   const { alias } = req.body;
   if (!alias) return res.status(400).json({ error: 'alias is required' });
   if (!isValidAlias(alias)) return res.status(400).json({ error: 'Invalid alias' });
-  const result = logoutOrg(alias);
+  const result = await logoutOrg(alias);
   // Clear any cached objects/users for this org
   try {
     const objCache = safeJoin(cacheDir, `objects-${alias}.json`);
@@ -295,27 +365,27 @@ app.post('/api/org/login/cancel/:jobId', (req, res) => {
 });
 
 // 3.7 Authorize with Access Token
-app.post('/api/org/login/token', (req, res) => {
+app.post('/api/org/login/token', async (req, res) => {
   const { alias, instanceUrl, accessToken, setDefault } = req.body;
   if (!alias || !instanceUrl || !accessToken) {
     return res.status(400).json({ error: 'alias, instanceUrl, and accessToken are required' });
   }
-  const result = loginWithAccessToken(alias, instanceUrl, accessToken, Boolean(setDefault));
+  const result = await loginWithAccessToken(alias, instanceUrl, accessToken, Boolean(setDefault));
   res.json(result);
 });
 
 // 3.8 Authorize with SFDX Auth URL
-app.post('/api/org/login/sfdx-url', (req, res) => {
+app.post('/api/org/login/sfdx-url', async (req, res) => {
   const { alias, sfdxUrl, setDefault } = req.body;
   if (!alias || !sfdxUrl) {
     return res.status(400).json({ error: 'alias and sfdxUrl are required' });
   }
-  const result = loginWithSfdxUrl(alias, sfdxUrl, Boolean(setDefault));
+  const result = await loginWithSfdxUrl(alias, sfdxUrl, Boolean(setDefault));
   res.json(result);
 });
 
 // 4. Get all SObjects from the connected org (Standard & Custom)
-app.get('/api/org/objects', (req, res) => {
+app.get('/api/org/objects', async (req, res) => {
   const targetOrg = (req.query.alias as string) || 'sandboxOrg';
   if (!isValidAlias(targetOrg)) return res.status(400).json({ success: false, error: 'Invalid alias' });
   const forceRefresh = req.query.refresh === 'true';
@@ -331,7 +401,7 @@ app.get('/api/org/objects', (req, res) => {
   }
 
   try {
-    const raw = runSfSync(['sobject', 'list', '-o', targetOrg, '--json'], { timeout: 30000 });
+    const raw = await runSf(['sobject', 'list', '-o', targetOrg, '--json'], { timeout: 30000 });
     const parsed = JSON.parse(raw);
     const allObjects: string[] = parsed.result || [];
 
@@ -378,7 +448,7 @@ app.get('/api/org/objects', (req, res) => {
 });
 
 // 4.5 Get Active Users for Persona Testing (with caching)
-app.get('/api/org/users', (req, res) => {
+app.get('/api/org/users', async (req, res) => {
   const targetOrg = (req.query.alias as string) || 'sandboxOrg';
   if (!isValidAlias(targetOrg)) return res.status(400).json({ success: false, error: 'Invalid alias' });
   const forceRefresh = req.query.refresh === 'true';
@@ -392,7 +462,7 @@ app.get('/api/org/users', (req, res) => {
   }
 
   try {
-    const raw = runSfSync(
+    const raw = await runSf(
       [
         'data', 'query', '-o', targetOrg, '-q',
         'SELECT Id, Name, Username, Email, Profile.Name, UserRole.Name, IsActive FROM User WHERE IsActive = true ORDER BY Name LIMIT 60',
@@ -1084,7 +1154,7 @@ app.post('/api/execute', async (req, res) => {
     }
 
     const targetOrg = (req.body.targetOrg as string) || 'sandboxOrg';
-    const recentSfLogs = fetchRecentSalesforceLogs(targetOrg, report.startedAt, 5);
+    const recentSfLogs = await fetchRecentSalesforceLogs(targetOrg, report.startedAt, 5);
 
     const executionLogReport: FullExecutionLogReport & { dataRows?: any } = buildExecutionLogReport(
       // Screenshots/telemetry are keyed by the row for data-driven runs (e.g. TC_001__row2)
@@ -1823,4 +1893,9 @@ app.post('/api/templates/import-all/undo', (req, res) => {
 server.listen(port, host, () => {
   console.log(`[Orgwright Studio Server] Running on http://${host}:${port}`);
   console.log(`[Orgwright Studio Server] WebSocket listening on ws://${host}:${port}/ws`);
+  if (lanMode) {
+    console.log('[Orgwright Studio Server] LAN sharing is ON. Share one of these links (it includes the access token):');
+    for (const ip of lanAddresses()) console.log(`    http://${ip}:5173/?token=${lanToken}`);
+    console.log('  Anyone with the link can run tests with your Salesforce logins. Delete .orgwright/lan-token to issue a new one.');
+  }
 });

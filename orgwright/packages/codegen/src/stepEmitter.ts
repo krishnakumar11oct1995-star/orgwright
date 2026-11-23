@@ -11,7 +11,8 @@ export interface StepEmitterOptions {
  * Escapes characters for safe inclusion in regular expressions.
  */
 export function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // `/` must be escaped too: the result is emitted inside a /.../ regex literal.
+  return str.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 }
 
 /**
@@ -177,6 +178,8 @@ export function emitActionCode(
         `const exactInput = ${page}.getByRole('textbox', { name: /${regexPattern}/i })`,
         `  .or(${page}.getByRole('spinbutton', { name: /${regexPattern}/i }))`,
         `  .or(${page}.getByLabel(/^\\W*(?:${regexPattern})\\W*$/i))`,
+        `  .or(${page}.getByRole('combobox', { name: /${regexPattern}/i }))`,
+        `  .or(${page}.getByPlaceholder(/${regexPattern}/i))`,
         `  .filter({ visible: true });`,
         `const nearbyInput = ${page}.locator('records-record-layout-item, .slds-form-element, lightning-textarea, lightning-input').filter({ hasText: /${regexPattern}/i }).locator('textarea, input').filter({ visible: true });`,
         `await exactInput.or(nearbyInput).first().waitFor({ state: 'visible', timeout: 15000 });`,
@@ -456,5 +459,6 @@ export function emitStepCode(step: TestStep, options: StepEmitterOptions = {}): 
   const actionCode = emitActionCode(step.action, step.rawText, options);
   const indentedActionCode = actionCode.split('\n').map(l => '  ' + l).join('\n');
   // runStep marks the step in telemetry and, in the Studio, pauses on failure so the tester can repair it
-  return `${rawComment}\n${indent}await StreamHelper.runStep(${pageVar}, ${JSON.stringify(step.rawText)}, async () => {\n${indentedActionCode}\n${indent}});`;
+  // The step body receives the active tab, so steps after an "opens in new tab" click act on that tab
+  return `${rawComment}\n${indent}await StreamHelper.runStep(${pageVar}, ${JSON.stringify(step.rawText)}, async (${pageVar}) => {\n${indentedActionCode}\n${indent}});`;
 }

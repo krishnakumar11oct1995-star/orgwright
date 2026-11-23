@@ -1,5 +1,5 @@
 import { ChildProcess } from 'child_process';
-import { runSfSync, spawnSf, assertAlias, assertInstanceUrl, isValidAlias } from './lib/validators';
+import { runSf, spawnSf, assertAlias, assertInstanceUrl, isValidAlias } from './lib/validators';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -51,9 +51,9 @@ function parseCliJson(raw: string): any {
 /**
  * List all connected Salesforce orgs from the Salesforce CLI
  */
-export function listConnectedOrgs(): ConnectedOrg[] {
+export async function listConnectedOrgs(): Promise<ConnectedOrg[]> {
   try {
-    const raw = runSfSync(['org', 'list', '--json'], { timeout: 20000 });
+    const raw = await runSf(['org', 'list', '--json'], { timeout: 20000 });
     const parsed = parseCliJson(raw);
     const result = parsed.result || {};
     const allOrgs: ConnectedOrg[] = [];
@@ -120,12 +120,12 @@ export function listConnectedOrgs(): ConnectedOrg[] {
 /**
  * Get detailed status for an org alias
  */
-export function getOrgStatus(alias: string) {
+export async function getOrgStatus(alias: string) {
   if (!isValidAlias(alias)) {
     return { connected: false, alias: '', status: 'Invalid alias' };
   }
   try {
-    const raw = runSfSync(['org', 'display', '--target-org', alias, '--json'], { timeout: 15000 });
+    const raw = await runSf(['org', 'display', '--target-org', alias, '--json'], { timeout: 15000 });
     const parsed = parseCliJson(raw);
     if (parsed.status === 0 && parsed.result) {
       return {
@@ -153,11 +153,11 @@ export function getOrgStatus(alias: string) {
 /**
  * Test connectivity and measure round-trip API latency to the org
  */
-export function testOrgConnection(alias: string) {
+export async function testOrgConnection(alias: string) {
   const startTime = Date.now();
   try {
     assertAlias(alias);
-    const raw = runSfSync(['org', 'display', '--target-org', alias, '--json'], { timeout: 20000 });
+    const raw = await runSf(['org', 'display', '--target-org', alias, '--json'], { timeout: 20000 });
     const latencyMs = Date.now() - startTime;
     const parsed = parseCliJson(raw);
     return {
@@ -187,7 +187,7 @@ export function testOrgConnection(alias: string) {
 /**
  * Open org in browser or get frontdoor authenticated URL
  */
-export function openOrg(alias: string, options: { path?: string; urlOnly?: boolean } = {}) {
+export async function openOrg(alias: string, options: { path?: string; urlOnly?: boolean } = {}) {
   try {
     assertAlias(alias);
     const args = ['org', 'open', '-o', alias];
@@ -201,7 +201,7 @@ export function openOrg(alias: string, options: { path?: string; urlOnly?: boole
     }
     args.push('--json');
 
-    const raw = runSfSync(args, { timeout: 25000 });
+    const raw = await runSf(args, { timeout: 25000 });
     const parsed = parseCliJson(raw);
     return {
       success: true,
@@ -220,10 +220,10 @@ export function openOrg(alias: string, options: { path?: string; urlOnly?: boole
 /**
  * Log out and revoke credentials for an org
  */
-export function logoutOrg(alias: string) {
+export async function logoutOrg(alias: string) {
   try {
     assertAlias(alias);
-    runSfSync(['org', 'logout', '--target-org', alias, '--no-prompt', '--json'], { timeout: 15000 });
+    await runSf(['org', 'logout', '--target-org', alias, '--no-prompt', '--json'], { timeout: 15000 });
     return { success: true, message: `Successfully logged out and removed ${alias}` };
   } catch (err: any) {
     let errMsg = err.message;
@@ -339,8 +339,7 @@ export function startWebAuth(
         }
       } catch {
         // Fallback: verify via org display
-        const displayed = getOrgStatus(cleanAlias);
-        job.resultOrg = displayed;
+        getOrgStatus(cleanAlias).then((displayed) => { job.resultOrg = displayed; });
       }
     } else if (job.status !== 'cancelled') {
       job.status = 'failed';
@@ -399,7 +398,7 @@ export function cancelAuthJob(jobId: string): boolean {
 /**
  * Authorize an org using an Access Token (Session ID)
  */
-export function loginWithAccessToken(
+export async function loginWithAccessToken(
   alias: string,
   instanceUrl: string,
   accessToken: string,
@@ -415,7 +414,7 @@ export function loginWithAccessToken(
     if (setDefault) args.push('--set-default');
     args.push('--json');
 
-    const raw = runSfSync(args, {
+    const raw = await runSf(args, {
       env: { ...process.env, SF_ACCESS_TOKEN: accessToken.trim() },
       timeout: 30000
     });
@@ -450,7 +449,7 @@ export function loginWithAccessToken(
 /**
  * Authorize an org using a Salesforce DX Auth URL (force://...)
  */
-export function loginWithSfdxUrl(alias: string, sfdxUrl: string, setDefault: boolean = false) {
+export async function loginWithSfdxUrl(alias: string, sfdxUrl: string, setDefault: boolean = false) {
   const cleanAlias = alias.trim().replace(/[^a-zA-Z0-9_-]/g, '');
   const tmpFile = path.join(os.tmpdir(), `sf_auth_${Date.now()}.txt`);
 
@@ -461,7 +460,7 @@ export function loginWithSfdxUrl(alias: string, sfdxUrl: string, setDefault: boo
     if (setDefault) args.push('--set-default');
     args.push('--json');
 
-    const raw = runSfSync(args, { timeout: 30000 });
+    const raw = await runSf(args, { timeout: 30000 });
 
     try {
       fs.unlinkSync(tmpFile);
