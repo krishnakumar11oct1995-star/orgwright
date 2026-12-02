@@ -12,6 +12,7 @@
   "priority": "Medium",
   "steps": "1. Log in to Salesforce\n2. Open Account list\n3. Click on New button\n4. Enter \"Acme {{unique}}\" in \"Account Name\"\n5. Select \"Technology\" from \"Industry\" picklist\n6. Enter \"555-0188\" in \"Phone\"\n7. Click on Save button\n8. Verify toast \"was created\"",
   "specCode": "",
-  "lastStatus": "idle",
-  "updatedAt": "2026-11-11T08:59:04.095Z"
+  "lastStatus": "failed",
+  "updatedAt": "2026-11-11T08:59:04.095Z",
+  "lastRunAt": "2026-11-23T12:32:21.593Z"
 }

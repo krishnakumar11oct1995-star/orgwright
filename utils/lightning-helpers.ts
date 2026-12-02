@@ -1,4 +1,4 @@
-import { Page, Locator, expect } from '@playwright/test';
+import { Page, Locator, expect, Frame } from '@playwright/test';
 
 export class LightningHelpers {
   /**
@@ -78,13 +78,21 @@ export class LightningHelpers {
    */
   static async selectCombobox(page: Page, fieldOrLocator: Locator | string, optionLabel: string): Promise<void> {
     let combobox: Locator;
+    // Where the field was found: the page, or an iframe (Visualforce screen flows render inside one)
+    let root: Page | Frame = page;
     if (typeof fieldOrLocator === 'string') {
       const name = fieldOrLocator;
-      combobox = page.getByRole('combobox', { name: new RegExp(name, 'i') })
-        .or(page.getByLabel(new RegExp(`^\\W*${name}\\W*$`, 'i')))
-        .or(page.locator(`select[name*="${name}" i], select[id*="${name}" i]`))
-        .or(page.locator('lightning-combobox, records-record-layout-item, .slds-form-element').filter({ hasText: new RegExp(name, 'i') }).locator('button, select, input, [role="combobox"]'))
-        .filter({ visible: true }).first();
+      const escaped = this.escapeRegex(name);
+      const build = (r: Page | Frame) =>
+        r.getByRole('combobox', { name: new RegExp(escaped, 'i') })
+          .or(r.getByLabel(new RegExp(`^\W*${escaped}\W*$`, 'i')))
+          .or(r.locator(`select[name*="${name}" i], select[id*="${name}" i]`))
+          .or(r.locator('lightning-combobox, records-record-layout-item, .slds-form-element').filter({ hasText: new RegExp(escaped, 'i') }).locator('button, select, input, [role="combobox"]'))
+          .filter({ visible: true })
+          .first();
+      const found = await this.findInFrames(page, build, 15000);
+      combobox = found.locator;
+      root = found.root;
     } else {
       combobox = fieldOrLocator;
     }
@@ -94,7 +102,13 @@ export class LightningHelpers {
 
     const tagName = await combobox.evaluate(el => el.tagName.toLowerCase()).catch(() => '');
     if (tagName === 'select') {
-      await combobox.selectOption({ label: optionLabel });
+      // Native dropdown: match the option text, tolerating extra spaces
+      const labels = await combobox.locator('option').allInnerTexts();
+      const match = labels.find((l) => l.trim().toLowerCase() === optionLabel.trim().toLowerCase());
+      if (!match) {
+        throw new Error(`"${optionLabel}" is not an option of this dropdown. Options: ${labels.map((l) => l.trim()).filter(Boolean).slice(0, 15).join(', ')}.`);
+      }
+      await combobox.selectOption({ label: match });
       await this.waitForLightningReady(page);
       return;
     }
@@ -102,10 +116,28 @@ export class LightningHelpers {
     await combobox.click();
     await page.waitForTimeout(300);
 
-    const option = page.locator(`lightning-base-combobox-item:has-text("${optionLabel}"), [role="option"]:has-text("${optionLabel}"), lightning-base-combobox-item [title="${optionLabel}"]`).first();
+    const option = root.locator(`lightning-base-combobox-item:has-text("${optionLabel}"), [role="option"]:has-text("${optionLabel}"), lightning-base-combobox-item [title="${optionLabel}"]`).first();
     await option.waitFor({ state: 'visible', timeout: 10000 });
     await option.click();
     await this.waitForLightningReady(page);
+  }
+
+  /**
+   * Finds the first visible match on the page or in any of its iframes, polling until timeout.
+   * Locators never cross frame boundaries, so Visualforce pages and flows need this.
+   * Falls back to the page locator so the caller's wait reports the usual "not found" error.
+   */
+  static async findInFrames(page: Page, build: (root: Page | Frame) => Locator, timeoutMs = 15000): Promise<{ locator: Locator; root: Page | Frame }> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const roots: Array<Page | Frame> = [page, ...page.frames().filter((f) => f !== page.mainFrame() && !f.isDetached())];
+      for (const root of roots) {
+        const loc = build(root);
+        if (await loc.isVisible().catch(() => false)) return { locator: loc, root };
+      }
+      if (Date.now() >= deadline) return { locator: build(page), root: page };
+      await page.waitForTimeout(250);
+    }
   }
 
   /**

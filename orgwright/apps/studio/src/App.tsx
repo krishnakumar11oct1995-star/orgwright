@@ -22,6 +22,7 @@ import {
   ChevronRight,
   Monitor,
   Globe,
+  Key,
   Lock,
   Maximize2,
   Plus,
@@ -81,6 +82,7 @@ import { Modal, btn } from './components/ui/Modal';
 import { useToast } from './components/ui/Toast';
 import { TestHistoryPanel } from './components/TestHistoryPanel';
 import { onTabListKeyDown } from './components/ui/tabs';
+import { getSavedLanToken, saveLanToken } from './main';
 
 import type { FailureAnalysis, ResolvedStep, SalesforceTriggerEvent, SalesforceFlowEvent, SalesforceValidationEvent, SalesforceDmlEvent, SalesforceCalloutEvent, SalesforceLimitSummary, StepBackendActivity, ParsedApexLog, FullExecutionLogReport, OrgUser, MatrixResultItem, MatrixSummary } from './types/results';
 export type { SalesforceTriggerEvent, SalesforceFlowEvent, SalesforceValidationEvent, SalesforceDmlEvent, SalesforceCalloutEvent, SalesforceLimitSummary, StepBackendActivity, ParsedApexLog, FullExecutionLogReport, OrgUser, MatrixResultItem, MatrixSummary } from './types/results';
@@ -192,6 +194,8 @@ export default function App() {
   } = run;
   // Connected Orgs & Objects state
   // What the last steps changed on screen (new tab, popup, browser dialog, error), from the run's page watcher
+  // A native dropdown clicked in the live view while recording: its options are shown in Studio
+  const [nativeSelect, setNativeSelect] = useState<{ label: string; options: Array<{ value: string; label: string }>; selected: string; leftPct: number; topPct: number } | null>(null);
   const [liveEvents, setLiveEvents] = useState<Array<{ stepIndex: number; kind: string; detail: string }>>([]);
   const [orgList, setOrgList] = useState<OrgInfo[]>([]);
   // Empty until /api/org/list answers, so nothing is loaded from an org the user did not pick
@@ -224,6 +228,14 @@ export default function App() {
   const orgEnvLabel = ORG_ENV_LABEL[orgEnv];
   const [showOrgConnectorModal, setShowOrgConnectorModal] = useState(false);
   const [showTemplateLibraryModal, setShowTemplateLibraryModal] = useState(false);
+
+  // LAN Access Token modal state
+  const isRemoteClient = typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
+  const [showLanTokenModal, setShowLanTokenModal] = useState<boolean>(() => {
+    return isRemoteClient && !getSavedLanToken();
+  });
+  const [lanTokenInput, setLanTokenInput] = useState<string>(() => getSavedLanToken());
+  const [lanTokenError, setLanTokenError] = useState<string | null>(null);
 
   // SObjects dynamic list
   const [customObjects, setCustomObjects] = useState<string[]>([]);
@@ -523,26 +535,55 @@ export default function App() {
     }
   };
 
+  const fetchOrgs = async () => {
+    setIsLoadingOrgList(true);
+    try {
+      const res = await fetch('/api/org/list');
+      const data = await res.json();
+      if (data.orgs && data.orgs.length > 0) {
+        setOrgList(data.orgs);
+        const defaultAlias = data.orgs.some((o: OrgInfo) => o.alias === data.defaultAlias) ? data.defaultAlias : data.orgs[0].alias;
+        setSelectedOrg(defaultAlias);
+        fetchOrgStatus(defaultAlias);
+        fetchObjects(defaultAlias, false);
+        fetchOrgUsers(defaultAlias, false);
+      }
+    } catch {
+      // No org list: leave the org unselected rather than guessing an alias
+    } finally {
+      setIsLoadingOrgList(false);
+    }
+  };
+
+  useEffect(() => {
+    const handleTokenRequired = (e: any) => {
+      setShowLanTokenModal(true);
+      if (e.detail?.message) {
+        setLanTokenError(e.detail.message);
+      }
+    };
+    window.addEventListener('orgwright:token-required', handleTokenRequired);
+    return () => window.removeEventListener('orgwright:token-required', handleTokenRequired);
+  }, []);
+
+  const handleSaveLanToken = async () => {
+    const clean = lanTokenInput.trim();
+    if (!clean) {
+      setLanTokenError('Please enter the 48-character LAN access token.');
+      return;
+    }
+    saveLanToken(clean);
+    setLanTokenError(null);
+    setShowLanTokenModal(false);
+    showToast({ message: 'LAN access token saved! Authorizing connection...', tone: 'success' });
+    await fetchOrgs();
+    await fetchTestCases();
+  };
+
   // Initial Data Load & Persistent WebSocket
   useEffect(() => {
     // 1. Fetch available orgs
-    fetch('/api/org/list')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.orgs && data.orgs.length > 0) {
-          setOrgList(data.orgs);
-          // The server picks the default (ORGWRIGHT_DEFAULT_ORG / SF_ORG_ALIAS); fall back to the first org
-          const defaultAlias = data.orgs.some((o: OrgInfo) => o.alias === data.defaultAlias) ? data.defaultAlias : data.orgs[0].alias;
-          setSelectedOrg(defaultAlias);
-          fetchOrgStatus(defaultAlias);
-          fetchObjects(defaultAlias, false);
-          fetchOrgUsers(defaultAlias, false);
-        }
-      })
-      .catch(() => {
-        // No org list: leave the org unselected rather than guessing an alias
-      })
-      .finally(() => setIsLoadingOrgList(false));
+    fetchOrgs();
 
     // 2. Fetch saved test cases
     fetchTestCases();
@@ -564,9 +605,11 @@ export default function App() {
       if (!isMounted) return;
       const wsHost = window.location.hostname || 'localhost';
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const token = getSavedLanToken();
+      const tokenParam = token ? `?token=${encodeURIComponent(token)}` : '';
       // Primary: connect via window.location.host so other laptops on the network connect over port 5173 via Vite proxy
-      const proxyWsUrl = `${protocol}//${window.location.host}/ws`;
-      const directWsUrl = `${protocol}//${wsHost}:3001/ws`;
+      const proxyWsUrl = `${protocol}//${window.location.host}/ws${tokenParam}`;
+      const directWsUrl = `${protocol}//${wsHost}:3001/ws${tokenParam}`;
 
       try {
         ws = new WebSocket(proxyWsUrl);
@@ -1208,11 +1251,24 @@ export default function App() {
       const x = Math.round((clickX / renderWidth) * targetWidth);
       const y = Math.round((clickY / renderHeight) * targetHeight);
 
+      setNativeSelect(null);
       fetch('/api/record/click', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ x, y })
-      }).catch((err) => console.error('Click dispatch error:', err));
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          // Native dropdowns (e.g. in Visualforce screen flows) open an OS list the live view cannot show
+          if (d && d.select && Array.isArray(d.select.options)) {
+            setNativeSelect({
+              ...d.select,
+              leftPct: Math.min(Math.max((clickX / renderWidth) * 100, 2), 70),
+              topPct: Math.min(Math.max((clickY / renderHeight) * 100, 2), 60)
+            });
+          }
+        })
+        .catch((err) => console.error('Click dispatch error:', err));
     }
   };
 
@@ -2228,6 +2284,7 @@ export default function App() {
         orgEnvLabel={orgEnvLabel}
         isConnectingOrg={isConnectingOrg}
         onOpenConnector={() => setShowOrgConnectorModal(true)}
+        onOpenLanTokenModal={isRemoteClient ? () => setShowLanTokenModal(true) : undefined}
         onRefreshOrg={() => handleRefreshOrg(selectedOrg)}
         orgUsers={orgUsers}
         selectedPersona={selectedPersona}
@@ -3209,6 +3266,45 @@ export default function App() {
                             } ${isPaused ? 'ring-2 ring-amber-500 shadow-amber-500/20' : ''}`}
                             title={(isRecording || isPaused) ? 'Screen is interactive! Click to click, scroll mouse wheel, or type values below.' : ''}
                           />
+                          {nativeSelect && isRecording && (
+                            <div
+                              role="listbox"
+                              aria-label={`Options for ${nativeSelect.label || 'dropdown'}`}
+                              className="absolute z-20 w-72 max-h-72 overflow-y-auto rounded-lg border border-border bg-white shadow-xl text-sm"
+                              style={{ left: `${nativeSelect.leftPct}%`, top: `${nativeSelect.topPct}%` }}
+                            >
+                              <div className="sticky top-0 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 border-b border-border">
+                                <span className="text-xs font-semibold text-slate-700 truncate">Choose {nativeSelect.label || 'a value'}</span>
+                                <button type="button" onClick={() => setNativeSelect(null)} className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer">
+                                  Cancel
+                                </button>
+                              </div>
+                              {nativeSelect.options.map((o) => (
+                                <button
+                                  key={`${o.value}|${o.label}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={o.value === nativeSelect.selected}
+                                  onClick={() => {
+                                    setNativeSelect(null);
+                                    fetch('/api/record/select', {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ value: o.value })
+                                    })
+                                      .then((r) => r.json())
+                                      .then((d) => {
+                                        if (!d.success) showToast({ message: d.error || 'Could not select that option' });
+                                      })
+                                      .catch(() => showToast({ message: 'Could not reach the recorder' }));
+                                  }}
+                                  className={`block w-full text-left px-3 py-1.5 hover:bg-primary-soft cursor-pointer ${o.value === nativeSelect.selected ? 'font-semibold text-primary-hover' : 'text-slate-800'}`}
+                                >
+                                  {o.label || '(blank)'}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       ) : isRecording || runStatus === 'running' ? (
                         <div className="h-full flex flex-col items-center justify-center text-center p-8 text-slate-400 space-y-3">
@@ -4046,6 +4142,71 @@ export default function App() {
           
         </Modal>
       )}
+
+      {/* LAN ACCESS TOKEN AUTHORIZATION MODAL */}
+      <Modal
+        open={showLanTokenModal}
+        onClose={() => setShowLanTokenModal(false)}
+        title={
+          <span className="flex items-center gap-2 text-slate-900">
+            <Key className="h-4 w-4 text-amber-600" />
+            <span>Authorize OrgWright Studio (LAN Access)</span>
+          </span>
+        }
+        size="md"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLanTokenModal(false)}
+              className={btn.secondary}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveLanToken}
+              className={btn.primary}
+            >
+              Authorize & Connect
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+            <Key className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+            <div className="text-xs leading-relaxed">
+              <p className="font-semibold text-amber-950">Network Access Key Required</p>
+              <p className="mt-1 text-slate-700">
+                You are connecting to OrgWright Studio from another computer on the local network. Enter the LAN Access Token generated on the host machine to access connected Salesforce orgs, run tests, and stream live executions.
+              </p>
+            </div>
+          </div>
+
+          {lanTokenError && (
+            <div className="rounded-md border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">
+              {lanTokenError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              LAN Access Token
+            </label>
+            <input
+              type="text"
+              value={lanTokenInput}
+              onChange={(e) => {
+                setLanTokenInput(e.target.value);
+                setLanTokenError(null);
+              }}
+              placeholder="e.g. d26e671bbbd66b5eeb008b5694263194ea4c132b95260497"
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder-slate-400 focus:border-primary focus:outline-none"
+            />
+          </div>
+        </div>
+      </Modal>
 
       {/* SALESFORCE ORG CONNECTOR MODAL */}
       <OrgConnectorModal

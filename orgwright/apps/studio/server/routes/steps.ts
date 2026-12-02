@@ -1,7 +1,7 @@
 import type { Express } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
-import { analyzeSteps, STEP_PATTERNS, DATA_TOKENS, similarity } from '@orgwright/resolver';
+import { analyzeSteps, STEP_PATTERNS, DATA_TOKENS, STEP_TEMPLATES, SLOTS, NOTE_TIPS, similarity } from '@orgwright/resolver';
 import { describeCacheFile, fetchDescribe, readDescribe, resolveWithCatalog } from '../lib/catalog';
 import { USE_BLOCK_RE, getBlock, listBlocks, saveBlock, deleteBlock } from '../lib/blocks';
 import { CACHE_DIR, RESULTS_DIR, safeName } from '../lib/paths';
@@ -105,6 +105,26 @@ export function registerStepRoutes(app: Express): void {
     }
   });
 
+  // Active record types of an object (for the Notes tab and "Select record type" suggestions)
+  app.get('/api/org/recordtypes', async (req, res) => {
+    const alias = (req.query.alias as string) || 'sandboxOrg';
+    const objectApi = String(req.query.object || '');
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(objectApi)) {
+      return res.status(400).json({ success: false, recordTypes: [], error: 'object must be an API name' });
+    }
+    try {
+      const { records, fromCache } = await cachedQuery(
+        alias,
+        `recordtypes-${objectApi}`,
+        `SELECT Name, DeveloperName FROM RecordType WHERE SobjectType = '${objectApi}' AND IsActive = true ORDER BY Name`,
+        req.query.refresh === 'true'
+      );
+      res.json({ success: true, recordTypes: records.map((r) => ({ label: r.Name, name: r.DeveloperName })), fromCache });
+    } catch (err: any) {
+      res.json({ success: false, recordTypes: [], error: err?.message || 'Could not list record types' });
+    }
+  });
+
   // Live step check: plain-English summary + issues for every line in the editor
   app.post('/api/steps/check', (req, res) => {
     try {
@@ -197,7 +217,7 @@ export function registerStepRoutes(app: Express): void {
 
   // Supported phrasings + data tokens (cheat sheet and autocomplete source)
   app.get('/api/steps/patterns', (_req, res) => {
-    res.json({ success: true, patterns: STEP_PATTERNS, tokens: DATA_TOKENS });
+    res.json({ success: true, patterns: STEP_PATTERNS, tokens: DATA_TOKENS, templates: STEP_TEMPLATES, slots: SLOTS, tips: NOTE_TIPS });
   });
 
   // Reusable step blocks

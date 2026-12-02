@@ -378,6 +378,41 @@ export function suggestPatterns(rawText: string, max = 3): string[] {
 }
 
 /**
+ * Detects a step that is really choosing a record type but was written as a click, checkbox or
+ * radio step ("click the patient checkbox" right after "Click New"). Returns the record type name
+ * to suggest ('' when it cannot be guessed), or undefined when the step is not about record types.
+ */
+function recordTypeIntent(steps: TestStep[], i: number): string | undefined {
+  const step = steps[i];
+  const action = step.action;
+  if (action?.type === 'select_record_type') return undefined;
+  if (action && !['click_action', 'set_checkbox', 'custom', 'select_option', 'select_picklist'].includes(action.type)) return undefined;
+  const text = step.rawText.replace(/^\s*(?:step\s+)?\d+[.:)\-]\s*/i, '').trim();
+
+  const mentionsRecordType = /\brecord\s*type\b/i.test(text);
+  const mentionsRadio = /\bradio(?:\s+button)?\b/i.test(text);
+  let afterNew = false;
+  for (let j = i - 1; j >= 0 && j >= i - 2; j--) {
+    const prev = steps[j].action;
+    if (prev?.type === 'click_action' && /^new$/i.test(String(prev.target).trim())) {
+      afterNew = true;
+      break;
+    }
+  }
+  const looksLikeOption = /\b(?:checkbox|check\s*box|option|radio)\b/i.test(text) || action?.type === 'set_checkbox';
+  if (!mentionsRecordType && !mentionsRadio && !(afterNew && looksLikeOption)) return undefined;
+
+  const quoted = text.match(/["“']([^"”']+)["”']/);
+  const raw = quoted
+    ? quoted[1]
+    : text
+        .replace(/\b(?:click(?:ing)?|on|the|select|choose|pick|tick|check|mark|a|an)\b/gi, ' ')
+        .replace(/\b(?:record\s*type|radio(?:\s+button)?|check\s*box|checkbox|option|button|and\s+next|next)\b/gi, ' ');
+  const name = raw.replace(/\s+/g, ' ').trim();
+  return name.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/**
  * Analyse resolved steps and return per-line insights for the Studio editor.
  * `lineNumbers` maps step i -> editor line number (1-based) so the UI can highlight it.
  */
@@ -407,6 +442,28 @@ export function analyzeSteps(
       issues.push({
         severity: 'warning',
         message: `Low confidence (${Math.round(action.confidence * 100)}%). Check the summary matches what you meant.`
+      });
+    }
+
+    // 1b. The record type chooser written as a click / checkbox / radio step
+    const rtName = recordTypeIntent(steps, i);
+    if (rtName !== undefined) {
+      const suggestion = `Select record type "${rtName || 'Record Type Name'}"`;
+      issues.push({
+        severity: 'warning',
+        message:
+          'This looks like the record type chooser that opens after "New". Those options are radio buttons, so a click or checkbox step will not find them. ' +
+          `Use: ${suggestion} (it also clicks Next).`,
+        suggestions: [withPrefix(suggestion)]
+      });
+    }
+
+    // 1c. "Click Next" right after a record type step: the record type step already clicked Next
+    const prevAction = i > 0 ? steps[i - 1].action : undefined;
+    if (prevAction?.type === 'select_record_type' && action?.type === 'click_action' && /^next$/i.test(String(action.target).trim())) {
+      issues.push({
+        severity: 'warning',
+        message: 'The record type step before this one already clicks Next. Remove this step, or it will fail looking for a second Next button.'
       });
     }
 

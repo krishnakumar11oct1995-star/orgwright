@@ -19,6 +19,7 @@ import {
   Layers,
   HelpCircle,
   Copy,
+  Info,
   Link
 } from 'lucide-react';
 import { Modal } from './ui/Modal';
@@ -77,6 +78,7 @@ export const OrgConnectorModal: React.FC<OrgConnectorModalProps> = ({
   const [confirmLogoutAlias, setConfirmLogoutAlias] = useState<string | null>(null);
 
   // Authorize Form State
+  const isRemote = typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
   const [envPreset, setEnvPreset] = useState<'sandbox' | 'prod' | 'custom'>('sandbox');
   const [newAlias, setNewAlias] = useState('');
   const [instanceUrl, setInstanceUrl] = useState('https://test.salesforce.com');
@@ -149,9 +151,28 @@ export const OrgConnectorModal: React.FC<OrgConnectorModalProps> = ({
             if (setAsActive) {
               onSelectOrg(data.job.alias);
             }
+            return;
           } else if (data.job.status === 'failed') {
             clearInterval(interval);
             setAuthError(data.job.error || 'Salesforce authorization was closed or cancelled.');
+            return;
+          }
+        }
+
+        // Cross-check with org list in case status endpoint lagged
+        const listRes = await fetch('/api/org/list');
+        const listData = await listRes.json();
+        if (listData.orgs) {
+          const target = (activeJob?.alias || newAlias).trim().toLowerCase();
+          if (target) {
+            const match = listData.orgs.find((o: any) => o.alias.toLowerCase() === target || (o.username && o.username.toLowerCase() === target));
+            if (match) {
+              clearInterval(interval);
+              setActiveJob((prev) => prev ? { ...prev, status: 'authorized' } : null);
+              setAuthSuccessMessage(`Org "${match.alias}" successfully authorized!`);
+              setOrgs(listData.orgs);
+              if (setAsActive) onSelectOrg(match.alias);
+            }
           }
         }
       } catch {
@@ -160,7 +181,37 @@ export const OrgConnectorModal: React.FC<OrgConnectorModalProps> = ({
     }, 2000);
 
     return () => clearInterval(interval);
-  }, [activeJobId, setAsActive, onSelectOrg]);
+  }, [activeJobId, activeJob?.alias, newAlias, setAsActive, onSelectOrg]);
+
+  const handleManualCheckStatus = async () => {
+    try {
+      if (activeJobId) {
+        const res = await fetch(`/api/org/login/status/${activeJobId}`);
+        const data = await res.json();
+        if (data.job?.status === 'authorized') {
+          setActiveJob(data.job);
+          setAuthSuccessMessage(`Org "${data.job.alias}" successfully authorized!`);
+          fetchOrgs();
+          if (setAsActive) onSelectOrg(data.job.alias);
+          return;
+        }
+      }
+      const listRes = await fetch('/api/org/list');
+      const listData = await listRes.json();
+      if (listData.orgs) {
+        setOrgs(listData.orgs);
+        const target = (activeJob?.alias || newAlias).trim().toLowerCase();
+        if (target) {
+          const match = listData.orgs.find((o: any) => o.alias.toLowerCase() === target || (o.username && o.username.toLowerCase() === target));
+          if (match) {
+            setActiveJob((prev) => prev ? { ...prev, status: 'authorized' } : null);
+            setAuthSuccessMessage(`Org "${match.alias}" successfully authorized!`);
+            if (setAsActive) onSelectOrg(match.alias);
+          }
+        }
+      }
+    } catch {}
+  };
 
   // Launch Web Server Flow
   const handleLaunchWebAuth = async (e: React.FormEvent) => {
@@ -793,8 +844,14 @@ export const OrgConnectorModal: React.FC<OrgConnectorModalProps> = ({
                     </div>
                     <div className="flex items-center space-x-2 text-slate-700">
                       <CheckCircle2 className="h-4 w-4 text-success" />
-                      <span>Salesforce login page opened in browser window</span>
+                      <span>{isRemote ? 'Salesforce login page opened on host laptop (server)' : 'Salesforce login page opened in browser window'}</span>
                     </div>
+                    {isRemote && (
+                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center space-x-2">
+                        <AlertCircle className="h-4 w-4 text-amber-600 flex-shrink-0" />
+                        <span>The login window opened on the host laptop. Complete login there to authorize this org for everyone!</span>
+                      </div>
+                    )}
                     <div className="flex items-center space-x-2 text-primary-hover font-semibold animate-pulse">
                       <RefreshCw className="h-4 w-4 animate-spin text-primary" />
                       <span>Waiting for you to log in & click "Allow" in your browser...</span>
@@ -813,12 +870,41 @@ export const OrgConnectorModal: React.FC<OrgConnectorModalProps> = ({
                   <p className="text-xs text-slate-400 italic text-center">
                     Once you complete login in the opened browser window, Orgwright will automatically detect the authorization and connect your org!
                   </p>
+
+                  <div className="pt-1 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleManualCheckStatus}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center space-x-2 transition shadow-xs cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>I Completed Login in Browser — Check & Connect Now</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <>
                   {/* METHOD 1: WEB LOGIN */}
                   {authMethod === 'web' && (
                     <form onSubmit={handleLaunchWebAuth} className="bg-white border border-border rounded-2xl p-5 shadow-xs space-y-4">
+                      {isRemote && (
+                        <div className="rounded-xl border border-blue-200 bg-blue-50/90 p-3.5 text-xs text-blue-900 flex items-start gap-3">
+                          <Info className="h-4 w-4 text-blue-600 flex-shrink-0 mt-0.5" />
+                          <div className="space-y-1.5 leading-relaxed">
+                            <p className="font-semibold text-blue-950">Remote Session Notice: Web Login Opens on Host Machine</p>
+                            <p className="text-blue-800">
+                              OrgWright Studio runs centrally on the host laptop. Clicking <strong>Launch Web Authorization</strong> opens the login window on the <strong>host laptop</strong> to securely register CLI credentials.
+                            </p>
+                            <p className="text-blue-700">
+                              👉 <strong>Already have orgs connected?</strong> You don't need to re-login! Switch to the <button type="button" onClick={() => setActiveTab('directory')} className="underline font-semibold hover:text-blue-950">Connected Orgs</button> tab to use any existing org immediately.
+                            </p>
+                            <p className="text-blue-700">
+                              👉 <strong>Authorize directly from this laptop?</strong> Switch to the <strong>Access Token</strong> or <strong>SFDX Auth URL</strong> tab above to connect silently without opening a window on the host laptop.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Presets */}
                       <div className="space-y-1.5">
                         <label className="block text-xs font-semibold text-slate-700">
@@ -947,7 +1033,7 @@ export const OrgConnectorModal: React.FC<OrgConnectorModalProps> = ({
                           ) : (
                             <Globe className="h-4 w-4" />
                           )}
-                          <span>Launch Salesforce Web Authorization</span>
+                          <span>{isRemote ? 'Launch Web Authorization (Opens on Host Laptop)' : 'Launch Salesforce Web Authorization'}</span>
                         </button>
                       </div>
                     </form>

@@ -24,7 +24,8 @@
     "fixture:capture": "npx tsx tests-orgwright/capture-fixture.ts",
     "test:codegen": "node --test \"orgwright/packages/codegen/test/*.test.mjs\"",
     "test:unit": "pnpm --prefix orgwright -r run build && node --test \"orgwright/packages/resolver/test/*.test.mjs\" \"orgwright/packages/codegen/test/*.test.mjs\"",
-    "studio:lan": "pnpm --prefix orgwright --filter @orgwright/studio run start:lan"
+    "studio:lan": "pnpm --prefix orgwright --filter @orgwright/studio run start:lan",
+    "studio:tunnel": "\"C:\\Program Files (x86)\\cloudflared\\cloudflared.exe\" tunnel --url http://localhost:5173"
   },
   "keywords": [
     "salesforce",

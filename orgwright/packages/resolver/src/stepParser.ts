@@ -971,10 +971,22 @@ export function parseAdvancedStep(text: string, index: number, rawText: string):
   }
 
   // --- Record type chooser -----------------------------------------------------------------
-  const recordType = /^(?:choose|select|pick)\s+(?:the\s+)?record\s+type\s+["“']([^"”']+)["”'](?:\s+and\s+(?:click\s+)?next)?\s*$/i;
-  m = text.match(recordType);
-  if (m) {
-    return { ...base, actionType: 'select_record_type', target: m[1].trim(), value: m[1].trim(), rawConfidence: 0.96 };
+  // Accepts: Select record type "Patient" | Choose "Patient" record type | Select record type Patient
+  //          Click on "Patient" record type and click Next | Pick the Patient record type
+  const rtVerb = String.raw`^(?:choose|select|pick|click(?:\s+on)?)\s+(?:the\s+)?`;
+  const rtNext = String.raw`(?:\s+(?:and|then)\s+(?:click\s+(?:on\s+)?)?(?:the\s+)?next(?:\s+button)?)?\s*$`;
+  const recordTypeForms: Array<{ re: RegExp; confidence: number }> = [
+    { re: new RegExp(`${rtVerb}record\\s+type\\s+["“']([^"”']+)["”']${rtNext}`, 'i'), confidence: 0.96 },
+    { re: new RegExp(`${rtVerb}["“']([^"”']+)["”']\\s+record\\s+type${rtNext}`, 'i'), confidence: 0.95 },
+    { re: new RegExp(`${rtVerb}record\\s+type\\s+(?:as\\s+|of\\s+)?([a-z0-9][\\w &/().-]*?)${rtNext}`, 'i'), confidence: 0.9 },
+    { re: new RegExp(`${rtVerb}([a-z0-9][\\w &/().-]*?)\\s+record\\s+type${rtNext}`, 'i'), confidence: 0.9 }
+  ];
+  for (const { re, confidence } of recordTypeForms) {
+    m = text.match(re);
+    if (m && m[1].trim()) {
+      const name = m[1].trim();
+      return { ...base, actionType: 'select_record_type', target: name, value: name, rawConfidence: confidence };
+    }
   }
 
   // --- Dual listbox ----------------------------------------------------------------------------

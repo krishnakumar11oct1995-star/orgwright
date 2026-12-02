@@ -9,6 +9,7 @@ import { matchCatalog, ResolutionContext } from './catalogMatcher.js';
 export * from './stepParser.js';
 export * from './catalogMatcher.js';
 export * from './stepInsights.js';
+export * from './stepNotes.js';
 
 /**
  * Resolves a single manual test step string or TestStep object against the Salesforce catalog.

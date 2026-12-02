@@ -21,6 +21,7 @@ import {
   Play
 } from 'lucide-react';
 import { useToast } from './ui/Toast';
+import StepNotesPanel, { NoteTip, NotesOrgData, SlotDef, StepTemplateSection } from './StepNotesPanel';
 
 // ---------------------------------------------------------------------------
 // Types returned by the Studio server (/api/steps/*, /api/org/describe)
@@ -312,6 +313,13 @@ export function StepEditor({
   const [suggest, setSuggest] = useState<SuggestState | null>(null);
   const [showCheatSheet, setShowCheatSheet] = useState(false);
   const [showCheck, setShowCheck] = useState(true);
+  // Step check box has two tabs: the live check of this test, and Notes (standard steps to copy)
+  const [checkTab, setCheckTab] = useState<'check' | 'notes'>('check');
+  const [noteSections, setNoteSections] = useState<StepTemplateSection[]>([]);
+  const [noteSlots, setNoteSlots] = useState<Record<string, SlotDef>>({});
+  const [recordTypes, setRecordTypes] = useState<string[]>([]);
+  const [orgUserNames, setOrgUserNames] = useState<string[]>([]);
+  const [noteTips, setNoteTips] = useState<NoteTip[]>([]);
   const [blocks, setBlocks] = useState<Array<{ name: string; steps: string[] }>>([]);
   const [showBlocks, setShowBlocks] = useState(false);
   const [blockName, setBlockName] = useState('');
@@ -341,6 +349,23 @@ export function StepEditor({
       .catch(() => setListViews([]));
   }, [selectedOrg, objectContext]);
 
+  // Record types of the selected object and the org's users fill the Notes tab blanks
+  useEffect(() => {
+    setRecordTypes([]);
+    if (!objectContext || !selectedOrg) return;
+    fetch(`/api/org/recordtypes?alias=${encodeURIComponent(selectedOrg)}&object=${encodeURIComponent(objectContext)}`)
+      .then((r) => r.json())
+      .then((d) => setRecordTypes(d.success ? (d.recordTypes || []).map((x: { label: string }) => x.label) : []))
+      .catch(() => setRecordTypes([]));
+  }, [selectedOrg, objectContext]);
+  useEffect(() => {
+    if (!selectedOrg) return;
+    fetch(`/api/org/users?alias=${encodeURIComponent(selectedOrg)}`)
+      .then((r) => r.json())
+      .then((d) => setOrgUserNames(Array.isArray(d.users) ? d.users.map((u: { name?: string; Name?: string }) => u.name || u.Name || '').filter(Boolean) : []))
+      .catch(() => setOrgUserNames([]));
+  }, [selectedOrg]);
+
   const loadBlocks = useCallback(() => {
     fetch('/api/blocks')
       .then((r) => r.json())
@@ -357,6 +382,9 @@ export function StepEditor({
         if (d.success) {
           setPatterns(d.patterns || []);
           setTokens(d.tokens || []);
+          setNoteSections(d.templates || []);
+          setNoteSlots(d.slots || {});
+          setNoteTips(d.tips || []);
         }
       })
       .catch(() => {});
@@ -804,6 +832,22 @@ export function StepEditor({
   }, [patterns, objectExamples]);
 
   // Object picker data
+  const notesOrg: NotesOrgData = useMemo(
+    () => ({
+      objectLabel: objectLabel || objectContext,
+      fields: fields.map((f) => ({ label: f.label, type: f.type, picklistValues: f.picklistValues || [], readOnly: f.readOnly })),
+      recordTypes,
+      apps: apps.map((a) => a.label),
+      tabs: navTabs.map((t) => t.label),
+      listViews: listViews.map((l) => l.label),
+      objects: [objectContext, ...standardObjects, ...customObjects].filter(Boolean),
+      users: orgUserNames,
+      blocks: blocks.map((b) => b.name),
+      tokens: tokens.map((t) => t.token)
+    }),
+    [objectLabel, objectContext, fields, recordTypes, apps, navTabs, listViews, standardObjects, customObjects, orgUserNames, blocks, tokens]
+  );
+
   const allObjects = useMemo(() => {
     const seen = new Set<string>();
     const out: { api: string; custom: boolean }[] = [];
@@ -1237,27 +1281,64 @@ export function StepEditor({
       )}
 
       {/* Live step check */}
-      {(insights.length > 0 || checkError) && (
+      {(insights.length > 0 || checkError || noteSections.length > 0) && (
         <div className="border border-border rounded-lg overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowCheck((s) => !s)}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 bg-slate-50 border-b border-border text-xs cursor-pointer"
-          >
-            <span className="flex items-center gap-2 font-semibold text-slate-700">
-              <Sparkles className="h-3.5 w-3.5 text-primary" />
-              <span>Step check</span>
-              {checking && <RefreshCw className="h-3 w-3 animate-spin text-slate-400" />}
-              {checkError && <span className="text-danger font-medium">Unavailable</span>}
-              <span className="sr-only" aria-live="polite">{`Step check: ${summary.ok} ready, ${summary.warnings} to review, ${summary.errors} need fixing`}</span>
-              <span className="text-success font-medium" aria-hidden="true">{summary.ok} ready</span>
-              {summary.warnings > 0 && <span className="text-warning font-medium">{summary.warnings} to review</span>}
-              {summary.errors > 0 && <span className="text-danger font-medium">{summary.errors} need fixing</span>}
-              {!catalogLoaded && fieldsStatus !== 'loaded' && <span className="text-slate-400 font-normal">(phrasing only)</span>}
-            </span>
-            <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${showCheck ? 'rotate-180' : ''}`} />
-          </button>
-          {checkError && (
+          <div className="w-full flex items-center justify-between bg-slate-50 border-b border-border text-xs">
+            <div role="tablist" aria-label="Step help" className="flex items-stretch min-w-0">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={checkTab === 'check'}
+                onClick={() => {
+                  setCheckTab('check');
+                  setShowCheck(true);
+                }}
+                className={`flex items-center gap-2 px-2.5 py-1.5 font-semibold cursor-pointer border-b-2 min-w-0 ${
+                  checkTab === 'check' ? 'border-primary text-slate-800 bg-white' : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-primary flex-shrink-0" />
+                <span>Step check</span>
+                {checking && <RefreshCw className="h-3 w-3 animate-spin text-slate-400" />}
+                {checkError && <span className="text-danger font-medium">Unavailable</span>}
+                <span className="sr-only" aria-live="polite">{`Step check: ${summary.ok} ready, ${summary.warnings} to review, ${summary.errors} need fixing`}</span>
+                {insights.length > 0 && (
+                  <>
+                    <span className="text-success font-medium" aria-hidden="true">{summary.ok} ready</span>
+                    {summary.warnings > 0 && <span className="text-warning font-medium">{summary.warnings} to review</span>}
+                    {summary.errors > 0 && <span className="text-danger font-medium">{summary.errors} need fixing</span>}
+                    {!catalogLoaded && fieldsStatus !== 'loaded' && <span className="text-slate-400 font-normal hidden md:inline">(phrasing only)</span>}
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={checkTab === 'notes'}
+                onClick={() => {
+                  setCheckTab('notes');
+                  setShowCheck(true);
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 font-semibold cursor-pointer border-b-2 ${
+                  checkTab === 'notes' ? 'border-primary text-slate-800 bg-white' : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5 text-primary" />
+                <span>Notes</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCheck((s) => !s)}
+              aria-label={showCheck ? 'Collapse' : 'Expand'}
+              aria-expanded={showCheck}
+              className="px-2.5 py-1.5 cursor-pointer"
+            >
+              <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${showCheck ? 'rotate-180' : ''}`} />
+            </button>
+          </div>
+          {showCheck && checkTab === 'notes' && <StepNotesPanel sections={noteSections} slots={noteSlots} tips={noteTips} org={notesOrg} onAdd={appendStep} />}
+          {checkTab === 'check' && checkError && (
             <div className="px-2.5 py-1 text-xs text-danger bg-danger-soft flex items-center justify-between gap-2">
               <span>Step check unavailable: {checkError}</span>
               <button type="button" onClick={() => setCheckRetry((n) => n + 1)} disabled={checking} className="px-2 py-0.5 rounded border border-rose-300 bg-white hover:bg-rose-100 font-semibold cursor-pointer disabled:opacity-50">
@@ -1265,7 +1346,10 @@ export function StepEditor({
               </button>
             </div>
           )}
-          {showCheck && (
+          {showCheck && checkTab === 'check' && insights.length === 0 && !checkError && (
+            <div className="px-2.5 py-3 text-xs text-muted">Write some steps above and they are checked here as you type. Not sure how to word one? Open Notes.</div>
+          )}
+          {showCheck && checkTab === 'check' && (
             <ul className="max-h-64 overflow-y-auto divide-y divide-slate-100">
               {insights.map((ins) => (
                 <li key={`${ins.lineNumber}-${ins.rawText}`} className="px-2.5 py-1.5 text-xs">

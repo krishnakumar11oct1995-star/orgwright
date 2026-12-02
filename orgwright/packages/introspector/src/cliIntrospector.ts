@@ -63,7 +63,9 @@ export async function executeSfCommand(
 
     const child = spawn(command, args, {
       shell: isWindows,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // Newer CLI versions colour --json output, which breaks JSON.parse; parseSfJson also strips colour codes
+      env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', SF_DISABLE_COLORS: 'true' }
     });
 
     let stdout = '';
@@ -130,8 +132,9 @@ export async function executeSfCommand(
   });
 }
 
-function parseSfJson(raw: string): any {
-  // Strip any non-JSON prefix/suffix if present
+function parseSfJson(rawWithColour: string): any {
+  // Remove terminal colour codes the CLI may add, then strip any non-JSON prefix/suffix
+  const raw = rawWithColour.replace(/\u001b\[[0-9;]*m/g, '');
   const firstBrace = raw.indexOf('{');
   const lastBrace = raw.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {

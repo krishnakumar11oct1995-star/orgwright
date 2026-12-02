@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Award, BookOpen, Check, ChevronDown, HelpCircle, Keyboard, RefreshCw, Search, Settings, Sparkles, UserCheck } from 'lucide-react';
+import { Award, BookOpen, Check, ChevronDown, HelpCircle, Keyboard, Key, RefreshCw, Search, Settings, Sparkles, UserCheck } from 'lucide-react';
 import type { OrgUser } from '../types/results';
 import { useRun } from '../run/RunContext';
 import { useTheme, ThemePref } from '../theme';
@@ -44,6 +44,7 @@ interface HeaderProps {
   onOpenWizard: () => void;
   onOpenPhrasebook: () => void;
   onOpenShortcuts: () => void;
+  onOpenLanTokenModal?: () => void;
   isDirty: boolean;
 }
 
@@ -298,6 +299,19 @@ export function Header(props: HeaderProps) {
               </div>
             )}
           </div>
+
+          {/* LAN Key (for sharing on network) */}
+          {props.onOpenLanTokenModal && (
+            <button
+              type="button"
+              onClick={props.onOpenLanTokenModal}
+              className="flex cursor-pointer items-center space-x-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 shadow-2xs transition hover:bg-amber-100"
+              title="Manage LAN access token"
+            >
+              <Key className="h-3.5 w-3.5" />
+              <span>LAN Key</span>
+            </button>
+          )}
 
           {/* Help */}
           <MenuButton label="Help" icon={<HelpCircle className="h-4 w-4" />}>

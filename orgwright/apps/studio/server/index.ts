@@ -27,6 +27,7 @@ import {
   stopRecording,
   getRecorderStatus,
   dispatchRecorderClick,
+  chooseRecorderSelectOption,
   dispatchRecorderScroll,
   dispatchRecorderType,
   dispatchRecorderKeyPress
@@ -125,7 +126,23 @@ const allowedOrigins = new Set(
     .filter(Boolean)
 );
 
-const isAllowedOrigin = (origin?: string) => !origin || allowedOrigins.has(origin);
+const isAllowedOrigin = (origin?: string) => {
+  if (!origin) return true;
+  if (allowedOrigins.has(origin)) return true;
+  try {
+    const u = new URL(origin);
+    if (
+      u.hostname.endsWith('.trycloudflare.com') ||
+      u.hostname.endsWith('.loca.lt') ||
+      u.hostname.endsWith('.ngrok-free.app') ||
+      u.hostname.endsWith('.ngrok.app') ||
+      u.hostname.endsWith('.pinggy.io')
+    ) {
+      return true;
+    }
+  } catch {}
+  return false;
+};
 
 const isLoopback = (addr?: string) => !!addr && /^(127\.|::1$|::ffff:127\.)/.test(addr);
 
@@ -154,7 +171,12 @@ function isRemoteAllowed(req: import('http').IncomingMessage): boolean {
   const remote = !isLoopback(req.socket.remoteAddress) || (viaProxy !== undefined && !isLoopback(viaProxy));
   if (!remote) return true;
   if (!lanMode) return false;
-  const given = (req.headers['x-orgwright-token'] as string) || readCookie(req.headers.cookie, 'orgwright_token');
+  let urlToken = '';
+  try {
+    const parsedUrl = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
+    urlToken = parsedUrl.searchParams.get('token') || '';
+  } catch {}
+  const given = (req.headers['x-orgwright-token'] as string) || readCookie(req.headers.cookie, 'orgwright_token') || urlToken;
   return tokenMatches(given);
 }
 
@@ -169,7 +191,11 @@ const isAllowedRequest = (origin: string | undefined, fetchSite: string | undefi
   return !fetchSite || fetchSite === 'same-origin' || fetchSite === 'none';
 };
 
-app.use(cors({ origin: (origin, cb) => cb(null, isAllowedOrigin(origin)) }));
+app.use(cors({
+  origin: (origin, cb) => cb(null, isAllowedOrigin(origin)),
+  credentials: true,
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-orgwright-token', 'x-orgwright-client']
+}));
 app.use((req, res, next) => {
   if (!isRemoteAllowed(req)) {
     return res.status(401).json({
@@ -341,6 +367,15 @@ app.get('/api/org/login/status/:jobId', (req, res) => {
   const job = getAuthJobStatus(req.params.jobId);
   if (!job) {
     return res.status(404).json({ error: 'Auth job not found' });
+  }
+  if (job.status === 'authorized') {
+    broadcast({
+      type: 'ORG_AUTH_COMPLETED',
+      jobId: job.id,
+      alias: job.alias,
+      status: job.status,
+      resultOrg: job.resultOrg
+    });
   }
   res.json({
     success: true,
@@ -1622,12 +1657,20 @@ app.post('/api/record/click', async (req, res) => {
       broadcast({ type: 'interact_click', x, y });
     }
     if (getRecorderStatus().isRecording) {
-      await dispatchRecorderClick(x, y);
+      // A native <select> returns its options so Studio can show them (the OS list never reaches the live view)
+      const result = await dispatchRecorderClick(x, y);
+      if (result && result.select) return res.json({ success: true, select: result.select });
     }
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+app.post('/api/record/select', async (req, res) => {
+  const value = req.body?.value;
+  if (typeof value !== 'string') return res.status(400).json({ success: false, error: 'value is required' });
+  res.json(await chooseRecorderSelectOption(value));
 });
 
 app.post('/api/record/type', async (req, res) => {

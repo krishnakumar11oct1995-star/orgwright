@@ -1,4 +1,4 @@
-import { chromium, Browser, BrowserContext, Page, CDPSession } from 'playwright';
+import { chromium, Browser, BrowserContext, Page, CDPSession, Frame, ElementHandle } from 'playwright';
 import * as path from 'path';
 import { ROOT_DIR } from './lib/paths';
 import * as fs from 'fs';
@@ -451,29 +451,45 @@ const RECORD_INJECTION_SCRIPT = `
 })();
 `;
 
+/**
+ * The live view gets frames from ONE source: screenshots taken one at a time, always in order.
+ * Mixing CDP screencast frames with screenshots made the view blink, because Chrome's screencast
+ * stops repainting a window hidden behind others and replays its last (stale) picture.
+ */
+let capturing = false;
+let captureAgain = false;
+async function captureFrame(stepLabel?: string): Promise<void> {
+  if (capturing) {
+    captureAgain = true;
+    return;
+  }
+  capturing = true;
+  try {
+    do {
+      captureAgain = false;
+      if (!isRecording || !activePage || activePage.isClosed() || !currentBroadcast) return;
+      const buf = await activePage.screenshot({ type: 'jpeg', quality: 65, timeout: 5000 }).catch(() => null);
+      if (!buf || !isRecording || !activePage) return;
+      lastFrameTimestamp = Date.now();
+      currentBroadcast({
+        type: 'stream_frame',
+        testId: 'RECORDER',
+        frame: buf.toString('base64'),
+        url: activePage.url(),
+        step: stepLabel || (recordedSteps.length > 0 ? recordedSteps[recordedSteps.length - 1] : 'Interactive Recording Active...'),
+        viewport: activePage.viewportSize() || { width: 1280, height: 720 }
+      });
+    } while (captureAgain);
+  } finally {
+    capturing = false;
+  }
+}
+
 function startScreencastHeartbeat() {
   if (screencastHeartbeatTimer) clearInterval(screencastHeartbeatTimer);
-  screencastHeartbeatTimer = setInterval(async () => {
-    if (!isRecording || !activePage || activePage.isClosed()) return;
-    const now = Date.now();
-    if (now - lastFrameTimestamp >= 700) {
-      try {
-        const frameBuf = await activePage.screenshot({ type: 'jpeg', quality: 60 });
-        const base64 = frameBuf.toString('base64');
-        lastFrameTimestamp = Date.now();
-        if (currentBroadcast && isRecording && activePage) {
-          currentBroadcast({
-            type: 'stream_frame',
-            testId: 'RECORDER',
-            frame: base64,
-            url: activePage.url(),
-            step: recordedSteps.length > 0 ? recordedSteps[recordedSteps.length - 1] : 'Interactive Recording Active...',
-            viewport: activePage.viewportSize() || { width: 1280, height: 720 }
-          });
-        }
-      } catch {}
-    }
-  }, 500);
+  screencastHeartbeatTimer = setInterval(() => {
+    void captureFrame();
+  }, 350);
 }
 
 export function getRecorderStatus() {
@@ -597,36 +613,8 @@ export async function startRecording(options: RecorderOptions = {}): Promise<{ s
       newPage.evaluate(RECORD_INJECTION_SCRIPT).catch(() => {});
     });
 
-    // CDP Screencast
-    try {
-      activeCdpSession = await activeContext.newCDPSession(activePage);
-      await activeCdpSession.send('Page.startScreencast', {
-        format: 'jpeg',
-        quality: 65,
-        everyNthFrame: 1
-      });
-
-      activeCdpSession.on('Page.screencastFrame', async ({ data, sessionId }) => {
-        lastFrameTimestamp = Date.now();
-        try {
-          await activeCdpSession?.send('Page.screencastFrameAck', { sessionId });
-        } catch {}
-
-        if (currentBroadcast && isRecording && activePage) {
-          currentBroadcast({
-            type: 'stream_frame',
-            testId: 'RECORDER',
-            frame: data,
-            url: activePage.url(),
-            step: recordedSteps.length > 0 ? recordedSteps[recordedSteps.length - 1] : 'Interactive Recording Active...',
-            viewport: activePage.viewportSize() || { width: 1280, height: 720 }
-          });
-        }
-      });
-      logger.screencast('CDP screencast initialized');
-    } catch (cdpErr) {
-      logger.error('CDP_SCREENCAST', 'CDP screencast setup warning', cdpErr);
-    }
+    // Live view frames come from captureFrame() only (see above)
+    logger.screencast('Screenshot frame loop initialized');
 
     // Start heartbeat timer
     startScreencastHeartbeat();
@@ -753,7 +741,109 @@ export async function stopRecording(): Promise<{ steps: string[] }> {
   return { steps: finalSteps };
 }
 
-export async function dispatchRecorderClick(x: number, y: number) {
+export interface NativeSelectInfo {
+  label: string;
+  options: Array<{ value: string; label: string }>;
+  selected: string;
+}
+
+/** The <select> the tester clicked in the live view, waiting for them to pick an option in Studio */
+let pendingSelect: { handle: ElementHandle; info: NativeSelectInfo } | null = null;
+
+/**
+ * Finds a native <select> at a viewport point, looking through iframes (Visualforce flows render
+ * in one). Native dropdown lists are drawn by the OS, so the live view can never show them; Studio
+ * shows the options itself instead.
+ */
+async function findNativeSelectAt(page: Page, x: number, y: number): Promise<{ handle: ElementHandle; info: NativeSelectInfo } | null> {
+  let frame: Frame = page.mainFrame();
+  let offsetX = 0;
+  let offsetY = 0;
+  for (let depth = 0; depth < 6; depth++) {
+    const handle = await frame.evaluateHandle(([px, py]) => document.elementFromPoint(px, py), [x - offsetX, y - offsetY]).catch(() => null);
+    const el = handle?.asElement();
+    if (!el) return null;
+    const tag = await el.evaluate((e) => e.tagName.toLowerCase()).catch(() => '');
+    if (tag === 'iframe' || tag === 'frame') {
+      const child = await el.contentFrame();
+      const box = await el.boundingBox();
+      if (!child || !box) return null;
+      const border = await el.evaluate((e) => ({ l: (e as HTMLElement).clientLeft, t: (e as HTMLElement).clientTop }));
+      // boundingBox is relative to the top page, so offsets are absolute at every depth
+      offsetX = box.x + border.l;
+      offsetY = box.y + border.t;
+      frame = child;
+      continue;
+    }
+    const selectHandle = await el.evaluateHandle((e) => (e as Element).closest('select'));
+    const select = selectHandle.asElement();
+    if (!select) return null;
+    const info = await select.evaluate((node) => {
+      const sel = node as HTMLSelectElement;
+      if (sel.multiple || sel.disabled) return null;
+      const clean = (t: string | null | undefined) => (t || '').replace(/\s+/g, ' ').replace(/^[*\s]+|[*:\s]+$/g, '').trim();
+      let label = clean(sel.labels && sel.labels[0] ? sel.labels[0].innerText : '');
+      if (!label) label = clean(sel.getAttribute('aria-label'));
+      if (!label) {
+        const by = sel.getAttribute('aria-labelledby');
+        if (by) label = clean(by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' '));
+      }
+      if (!label) {
+        const container = sel.closest('.slds-form-element, .flowruntimeInput, tr, div');
+        const lbl = container ? container.querySelector('label, .slds-form-element__label') : null;
+        label = clean(lbl ? (lbl as HTMLElement).innerText : '');
+      }
+      if (!label) label = clean(sel.name || sel.id);
+      return {
+        label,
+        options: Array.from(sel.options).map((o) => ({ value: o.value, label: o.text.replace(/\s+/g, ' ').trim() })),
+        selected: sel.value
+      };
+    });
+    return info ? { handle: select, info } : null;
+  }
+  return null;
+}
+
+/** Studio picked an option for the pending native <select>: set it and record the step. */
+export async function chooseRecorderSelectOption(value: string): Promise<{ success: boolean; step?: string; error?: string }> {
+  const pending = pendingSelect;
+  pendingSelect = null;
+  if (!pending || !isRecording) return { success: false, error: 'No dropdown is waiting for a choice. Click the dropdown again.' };
+  const option = pending.info.options.find((o) => o.value === value);
+  if (!option) return { success: false, error: 'That option is no longer in the dropdown.' };
+  try {
+    await pending.handle.selectOption(value);
+  } catch (err: any) {
+    return { success: false, error: `Could not select "${option.label}": ${err?.message || err}` };
+  }
+  const field = pending.info.label || 'this';
+  const stepText = `Select "${option.label}" from "${field}" picklist`;
+  const stepNum = recordedSteps.length + 1;
+  const formattedStep = `${stepNum}. ${stepText}`;
+  recordedSteps.push(formattedStep);
+  logger.action(stepNum, formattedStep, { actionType: 'select_native', field, value: option.label });
+  currentBroadcast?.({ type: 'recorded_step', step: formattedStep, rawStep: stepText, actionType: 'select_picklist', totalSteps: recordedSteps.length, allSteps: recordedSteps });
+  setTimeout(() => void captureFrame(stepText), 150);
+  return { success: true, step: formattedStep };
+}
+
+/** Clicks at a viewport point. Returns the dropdown's options instead when the point is a native <select>. */
+export async function dispatchRecorderClick(x: number, y: number): Promise<{ select?: NativeSelectInfo } | void> {
+  if (activePage && !activePage.isClosed()) {
+    const vp = activePage.viewportSize() || { width: 1280, height: 720 };
+    const native = await findNativeSelectAt(activePage, Math.max(0, Math.min(x, vp.width - 1)), Math.max(0, Math.min(y, vp.height - 1))).catch(() => null);
+    if (native && native.info.options.length) {
+      flushTypedBuffer();
+      pendingSelect = native;
+      logger.recorder('NATIVE_SELECT', `Showing ${native.info.options.length} options of "${native.info.label}" in Studio`);
+      return { select: native.info };
+    }
+  }
+  return dispatchRecorderClickAt(x, y);
+}
+
+async function dispatchRecorderClickAt(x: number, y: number) {
   flushTypedBuffer();
   if (activePage && !activePage.isClosed()) {
     try {
@@ -765,23 +855,8 @@ export async function dispatchRecorderClick(x: number, y: number) {
 
       await activePage.mouse.click(clampedX, clampedY);
 
-      // Instant visual feedback frame: capture immediately after click
-      setTimeout(async () => {
-        if (activePage && !activePage.isClosed() && currentBroadcast && isRecording) {
-          try {
-            const buf = await activePage.screenshot({ type: 'jpeg', quality: 65 });
-            lastFrameTimestamp = Date.now();
-            currentBroadcast({
-              type: 'stream_frame',
-              testId: 'RECORDER',
-              frame: buf.toString('base64'),
-              url: activePage.url(),
-              step: recordedSteps.length > 0 ? recordedSteps[recordedSteps.length - 1] : 'Interactive Recording Active...',
-              viewport: vp
-            });
-          } catch {}
-        }
-      }, 150);
+      // Instant visual feedback frame (same serialized source as the loop)
+      setTimeout(() => void captureFrame(), 150);
     } catch (err) {
       logger.error('CLICK_DISPATCH', 'Failed dispatching mouse click', err);
     }
@@ -838,23 +913,8 @@ export async function dispatchRecorderScroll(deltaY: number) {
         }
       }
 
-      // 4. Capture immediate visual feedback screenshot frame
-      setTimeout(async () => {
-        if (activePage && !activePage.isClosed() && currentBroadcast && isRecording) {
-          try {
-            const buf = await activePage.screenshot({ type: 'jpeg', quality: 65 });
-            lastFrameTimestamp = Date.now();
-            currentBroadcast({
-              type: 'stream_frame',
-              testId: 'RECORDER',
-              frame: buf.toString('base64'),
-              url: activePage.url(),
-              step: stepText,
-              viewport: activePage.viewportSize() || { width: 1280, height: 720 }
-            });
-          } catch {}
-        }
-      }, 180);
+      // 4. Immediate visual feedback frame
+      setTimeout(() => void captureFrame(stepText), 180);
     } catch (err) {
       logger.error('SCROLL_DISPATCH', 'Failed dispatching scroll', err);
     }
@@ -881,22 +941,7 @@ export async function dispatchRecorderType(text: string) {
       }
 
       // Immediate visual frame update
-      setTimeout(async () => {
-        if (activePage && !activePage.isClosed() && currentBroadcast && isRecording) {
-          try {
-            const buf = await activePage.screenshot({ type: 'jpeg', quality: 65 });
-            lastFrameTimestamp = Date.now();
-            currentBroadcast({
-              type: 'stream_frame',
-              testId: 'RECORDER',
-              frame: buf.toString('base64'),
-              url: activePage.url(),
-              step: recordedSteps.length > 0 ? recordedSteps[recordedSteps.length - 1] : 'Interactive Recording Active...',
-              viewport: activePage.viewportSize() || { width: 1280, height: 720 }
-            });
-          } catch {}
-        }
-      }, 100);
+      setTimeout(() => void captureFrame(), 100);
     } catch (err) {
       logger.error('TYPE_DISPATCH', 'Failed typing text', err);
     }
@@ -918,22 +963,7 @@ export async function dispatchRecorderKeyPress(key: string) {
       }
 
       // Immediate visual frame update
-      setTimeout(async () => {
-        if (activePage && !activePage.isClosed() && currentBroadcast && isRecording) {
-          try {
-            const buf = await activePage.screenshot({ type: 'jpeg', quality: 65 });
-            lastFrameTimestamp = Date.now();
-            currentBroadcast({
-              type: 'stream_frame',
-              testId: 'RECORDER',
-              frame: buf.toString('base64'),
-              url: activePage.url(),
-              step: recordedSteps.length > 0 ? recordedSteps[recordedSteps.length - 1] : 'Interactive Recording Active...',
-              viewport: activePage.viewportSize() || { width: 1280, height: 720 }
-            });
-          } catch {}
-        }
-      }, 100);
+      setTimeout(() => void captureFrame(), 100);
     } catch (err) {
       logger.error('KEY_DISPATCH', 'Failed pressing key', err);
     }
