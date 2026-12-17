@@ -1,4 +1,4 @@
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 
 /**
  * SalesforceApi — test data setup/teardown for generated specs.
@@ -50,6 +50,38 @@ export class SalesforceApi {
     }
     this.session = { accessToken: result.accessToken, instanceUrl: result.instanceUrl };
     return this.session;
+  }
+
+  static async runApex(code: string): Promise<string> {
+    if (!code.trim()) {
+      throw new Error('runApex requires non-empty Apex code.');
+    }
+    let raw: string;
+    try {
+      raw = execFileSync('sf', ['apex', 'run', '--target-org', this.alias(), '--json'], {
+        input: code,
+        encoding: 'utf-8',
+        timeout: 120000,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err: any) {
+      raw = String(err?.stdout || '');
+      if (!raw) {
+        throw new Error('sf apex run failed: ' + String(err?.stderr || err?.message || err));
+      }
+    }
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('sf apex run returned non-JSON output: ' + raw);
+    }
+    const result = parsed.result || {};
+    if (result.success === false || (parsed.status !== undefined && parsed.status !== 0)) {
+      const problem = result.compileProblem || result.exceptionMessage || parsed.message || 'unknown error';
+      throw new Error('Anonymous Apex failed: ' + problem);
+    }
+    return result.logs || '';
   }
 
   private static async request(method: string, path: string, body?: unknown, retry = true): Promise<any> {
