@@ -33,7 +33,7 @@ export function stepsUseTestData(steps: TestStep[]): boolean {
 
 /** True when any step creates records through the API (spec must import SalesforceApi). */
 export function stepsUseApi(steps: TestStep[]): boolean {
-  return steps.some((st) => st.action?.type === 'api_create');
+  return steps.some((st) => st.action?.type === 'api_create' || st.action?.type === 'run_apex');
 }
 
 /**
@@ -404,9 +404,8 @@ export function emitActionCode(
     }
 
     case 'run_apex': {
-      // Apex execution is not implemented yet: fail instead of pretending it ran
       const snippet = String(action.value || action.target);
-      lines.push(`throw new Error(${JSON.stringify(`Run Apex is not supported yet - this step did not run: ${snippet}`)});`);
+      lines.push('await SalesforceApi.runApex(' + JSON.stringify(snippet) + ');');
       break;
     }
 
